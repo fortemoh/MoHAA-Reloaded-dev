@@ -56,6 +56,10 @@ static cvar_t *cg_remotePredictionSmooth;
 #define RP_DRAWN     16          // server frames of where a player was drawn (800 ms at 20 Hz)
 #define RP_STEPSIZE  18          // bg_pmove's STEPSIZE
 #define RP_SNAPS     32          // the snapshots the client keeps (PACKET_BACKUP)
+#define RP_FLOORSTEP 16          // how far along the move each floor check is (a stair step is 8-16 deep)
+#define RP_FLOORMAX  8           // floor checks at most (128 units of move)
+#define RP_EASE_MSEC 25.0f       // a grounded player's height eases onto a new step this fast (time constant)
+#define RP_WALK_NORMAL 0.7f      // bg_pmove's MIN_WALK_NORMAL: steeper ground can't be walked on
 
 // where a player was drawn for a server frame: the frame whose cg.time + lead
 // came nearest it
@@ -85,6 +89,8 @@ typedef struct {
     vec3_t shown;
     vec3_t shownPrev;
     vec3_t offset; // a new snapshot's correction, being faded out
+    float  easedZ; // the drawn height while on the ground, eased onto each new step
+    int    wasAir; // the newest record had them in the air (a landing snaps)
 
     rpDrawn_t drawn[RP_DRAWN];
     int       drawnHead;
@@ -485,10 +491,48 @@ static float CG_RP_Slide(rpEnt_t *e, const vec3_t from, const vec3_t move, int n
     return total > 0 ? made / total : 1;
 }
 
+// one piece of a walk on the ground, as PM_StepSlideMove: slide a unit above
+// the floor, a step higher if that gets further, then settle on the floor at
+// most a step below. 1: on the floor; 0: the floor dropped away there, the
+// height is kept; -1: stuck, or the floor there too steep to walk on (a
+// player is stopped at its foot), pos unchanged
+static int CG_RP_WalkPiece(rpEnt_t *e, vec3_t pos, const vec3_t move, int number)
+{
+    trace_t tr;
+    vec3_t  start, end, a, b;
+    float   fa;
+
+    VectorCopy(pos, start);
+    start[2] += 1;
+    fa = CG_RP_Slide(e, start, move, number, a);
+    if (fa < 0) {
+        return -1;
+    }
+    if (fa < 0.999f) {
+        start[2] += RP_STEPSIZE;
+        if (CG_RP_Slide(e, start, move, number, b) > fa) {
+            VectorCopy(b, a);
+        }
+    }
+    VectorCopy(a, end);
+    end[2] = pos[2] - RP_STEPSIZE - 2;
+    CG_Trace(&tr, a, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_WalkPiece");
+    if (tr.startsolid || tr.allsolid || (tr.fraction < 1.0f && tr.plane.normal[2] < RP_WALK_NORMAL)) {
+        return -1;
+    }
+    pos[0] = a[0];
+    pos[1] = a[1];
+    if (tr.fraction == 1.0f) {
+        return 0;
+    }
+    pos[2] = tr.endpos[2];
+    return 1;
+}
+
 // from the player's server position toward the prediction: slides along walls,
 // steps up stairs when blocked, and settles on the floor (or follows gravity
-// in the air)
-static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float horizon, int number, vec3_t out)
+// in the air). floorAhead: the floor RP_EASE_MSEC further on, for the ease.
+static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float horizon, int number, vec3_t out, float *floorAhead)
 {
     trace_t tr;
     vec3_t  start, end, move, stepped;
@@ -502,7 +546,7 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
     if (f < 0) {
         // the box already touches something here: don't second-guess the prediction
         VectorAdd(start, move, out);
-    } else if (f < 0.999f) {
+    } else if (f < 0.999f && r->air) {
         // blocked: a stair step up may get further
         start[2] += RP_STEPSIZE;
         if (CG_RP_Slide(e, start, move, number, stepped) > f) {
@@ -510,23 +554,100 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
         }
     }
 
-    VectorCopy(out, start);
-    VectorCopy(out, end);
     if (r->air) {
         // a coast under gravity
         const float t = horizon * 0.001f;
         const float g = cg.snap->ps.gravity > 0 ? (float)cg.snap->ps.gravity : 800.0f;
 
+        VectorCopy(out, start);
+        VectorCopy(out, end);
         end[2] = r->obs.origin[2] + r->obs.velocity[2] * t - 0.5f * g * t * t;
-    } else {
-        end[2] = r->obs.origin[2] - RP_STEPSIZE - 2;
+        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
+        out[2]      = (tr.startsolid || tr.allsolid) ? r->obs.origin[2] : tr.endpos[2];
+        *floorAhead = out[2];
+        return;
     }
-    CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
-    if (tr.startsolid || tr.allsolid || (!r->air && tr.fraction == 1.0f)) {
-        // stuck, or walked off a ledge: keep the height, the next snapshot shows the fall
-        out[2] = r->obs.origin[2];
-    } else {
-        out[2] = tr.endpos[2];
+
+    // Changed: on the ground, unless it is level, walk the move in pieces of
+    // RP_FLOORSTEP, each a step-slide as bg_pmove's (CG_RP_WalkPiece). A
+    // staircase is followed all the way up and down: one slide stopped at the
+    // first riser more than a step above the server height (past about 110 ms
+    // up these stairs, then the player jumped ahead at the next snapshot), and
+    // one trace 20 units down lost the floor past about 120 ms going down and
+    // kept the player in the air. A real ledge still stops the floor: the
+    // height is kept there, the next snapshot shows the fall.
+    if (f >= 0.999f) {
+        // not blocked: level ground the quick way, the floor right at the server height
+        VectorCopy(out, end);
+        end[2] = r->obs.origin[2] - RP_STEPSIZE - 2;
+        CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
+        if (!tr.startsolid && !tr.allsolid && tr.fraction < 1.0f && fabsf(tr.endpos[2] - r->obs.origin[2]) < 0.25f) {
+            out[2] = tr.endpos[2];
+            goto ahead;
+        }
+    }
+    {
+        const float dist   = sqrtf(d[0] * d[0] + d[1] * d[1]);
+        int         n      = (int)ceilf(dist / RP_FLOORSTEP);
+        int         onFloor = 1, res = 1;
+        vec3_t      pos, piece;
+
+        if (n < 1) {
+            n = 1;
+        } else if (n > RP_FLOORMAX) {
+            n = RP_FLOORMAX;
+        }
+        VectorCopy(r->obs.origin, pos);
+        VectorSet(piece, d[0] / n, d[1] / n, 0);
+        for (int i = 0; i < n; i++) {
+            if (onFloor) {
+                res = CG_RP_WalkPiece(e, pos, piece, number);
+            } else {
+                // off a ledge: on sideways at the kept height
+                vec3_t a;
+
+                VectorCopy(pos, start);
+                res = CG_RP_Slide(e, start, piece, number, a) < 0 ? -1 : 0;
+                if (!res) {
+                    pos[0] = a[0];
+                    pos[1] = a[1];
+                }
+            }
+            if (res < 0) {
+                break;
+            }
+            if (!res) {
+                onFloor = 0;
+            }
+        }
+        if (res < 0 && VectorCompare(pos, r->obs.origin)) {
+            // stuck from the start: as before, the slide's spot and the floor under it
+            VectorCopy(out, end);
+            end[2] = r->obs.origin[2] - RP_STEPSIZE - 2;
+            CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
+            out[2]      = (tr.startsolid || tr.allsolid || tr.fraction == 1.0f) ? r->obs.origin[2] : tr.endpos[2];
+            *floorAhead = out[2];
+            return;
+        }
+        VectorCopy(pos, out);
+        if (!onFloor) {
+            *floorAhead = out[2];
+            return;
+        }
+    }
+
+ahead:
+    // the floor RP_EASE_MSEC further on: the drawn height eases toward it,
+    // which takes about that long, so it doesn't trail
+    *floorAhead = out[2];
+    if (horizon > 1.0f) {
+        vec3_t pos, piece;
+
+        VectorCopy(out, pos);
+        VectorSet(piece, d[0] * (RP_EASE_MSEC / horizon), d[1] * (RP_EASE_MSEC / horizon), 0);
+        if (CG_RP_WalkPiece(e, pos, piece, number) > 0) {
+            *floorAhead = pos[2];
+        }
     }
 }
 
@@ -560,12 +681,14 @@ static void CG_RP_RecordDrawn(rpEnt_t *e, const vec3_t pos, const rpRecord_t *r,
     d->fromTrTime = r->obs.trTime;
 }
 
+
+
 void CG_RP_UpdateEntity(centity_t *cent)
 {
     const entityState_t *es = &cent->currentState;
     const rpRecord_t    *r;
     rpEnt_t             *e;
-    float                d[2], horizon, f;
+    float                d[2], horizon, f, floorAhead;
     vec3_t               pos;
 
     VectorCopy(cent->lerpOrigin, cent->netLerpOrigin);
@@ -580,7 +703,19 @@ void CG_RP_UpdateEntity(centity_t *cent)
         return;
     }
 
-    CG_RP_Place(e, r, d, horizon, es->number, pos);
+    CG_RP_Place(e, r, d, horizon, es->number, pos, &floorAhead);
+
+    // Changed: on the ground, ease the height onto a new step rather than
+    // jumping a step in one frame (stock draws a smooth ramp between
+    // snapshots). In the air, on landing and after a jump too big for a
+    // staircase (a respawn or teleport) it snaps.
+    if (!r->air && !e->wasAir && e->shownValid && fabsf(floorAhead - e->easedZ) <= 2 * RP_STEPSIZE) {
+        e->easedZ += (floorAhead - e->easedZ) * (1.0f - expf(-cg.frametime / RP_EASE_MSEC));
+        pos[2] = e->easedZ;
+    } else {
+        e->easedZ = pos[2];
+    }
+    e->wasAir = r->air;
 
     // a new snapshot moves the prediction: fade the jump out instead of popping
     if (e->shownValid && e->shownFrom != r->obs.serverTime) {
