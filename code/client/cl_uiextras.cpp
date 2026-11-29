@@ -23,13 +23,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cl_uiextras.cpp: the Competitive HUD's extras (Added).
 // Drawn in place of the stock ones, nothing of them while they don't show:
 //
-// - the zoom overlays: the scopes (a circle, its edge darkening into black,
-//   thin lines: a cross, the Kar98's a post up to the middle) and the
+// - the zoom overlays: the scopes (a circle in solid black, its edge smoothed,
+//   thin lines: a scaled cross, the Kar98's a post up to the middle) and the
 //   binoculars (two circles, a soft rim, a small range scale). A mask, the
 //   screen's top left quarter at its pixels, is made once a screen size (on
-//   the bake threads, while a map loads or as the HUD is turned on), with
-//   what is drawn; drawn four times mirrored, the black around it and the
-//   lines are boxes;
+//   the bake threads, while a map loads or as the HUD is turned on); drawn
+//   four times mirrored, the black around it and the lines are boxes
+//   (cg_scope_thickness the scopes' lines' width);
 // - the centre and location prints: a dark box with accent edges above and
 //   below, Oswald, as wide as the text;
 // - the chat's typing line: a slim bar over the HUD's chat, "ALL:", "TEAM:"
@@ -83,11 +83,14 @@ typedef struct {
     int               stamp;          // UI_BakeStamp then: its shader looked up again after a map's load
     int               madeMs;         // how long it took to make (developer)
     qhandle_t         shader;
-    // what is drawn, worked out with the mask: its four draws (x, y, w, h,
-    // s0, t0, s1, t1), the black round it, the lines (the scope's [1] the
-    // Kar98's) and their alpha, the Kar98's post's point (x, y, w, h)
-    float             quads[4][8], black[4][4], lines[2][24][4], lineAlpha;
-    int               numBlack, numLines[2], tip[4];
+    // what is drawn, worked out by ZM_Layout: the mask's four draws (x, y, w,
+    // h, s0, t0, s1, t1); the solid boxes, drawn in one: the black round it
+    // and after it a scope's lines ([0] the cross, [1] the Kar98's; the
+    // binoculars' [0] the black alone); the binoculars' lines; the Kar98's
+    // post's point (x, y, w, h)
+    float             quads[4][8], solid[2][7][4], lines[24][4];
+    int               numSolid[2], numLines, tip[4];
+    int               lw; // the scopes' lines' width they were worked out for (0: not yet)
 } zoomMask_t;
 
 static zoomMask_t zm[ZM_NUM];
@@ -97,6 +100,27 @@ static const char *const zm_names[ZM_NUM] = {"ui_bake/zoom_scope", "ui_bake/zoom
 static float ZM_BinocularUnit(int w, int h)
 {
     return Q_min((float)h, w / 1.62f);
+}
+
+// cg_scope_thickness, the scopes' lines' width (CS's cl_crosshair_sniper_width)
+static cvar_t *ZM_WidthCvar(void)
+{
+    static cvar_t *cv;
+
+    if (!cv) {
+        cv = Cvar_Get("cg_scope_thickness", "2", CVAR_ARCHIVE);
+    }
+    return cv;
+}
+
+// the scopes' lines' width in pixels: cg_scope_thickness pixels at 1080
+// lines (at most 4) scaled with the height as the crosshair's sizes are
+// (CG_CrosshairPixels), 1 at least (CS's least)
+static int ZM_LineWidth(int h)
+{
+    const float v = ZM_WidthCvar()->value;
+
+    return Q_max((int)((v > 0.0f ? Q_min(v, 4.0f) : 0.0f) * h / 1080.0f + 0.5f), 1);
 }
 
 static void ZM_Quad(zoomMask_t *m, int w, int h, float halfW, float halfH)
@@ -115,42 +139,24 @@ static void ZM_Set(zoomMask_t *m, int i, int j, float a)
     m->texels[((size_t)j * m->qw + i) * 4 + 3] = (byte)(Com_Clamp(0.0f, 1.0f, a) * 255.0f + 0.5f);
 }
 
-// the normal distribution's
-static float ZM_Phi(float z)
-{
-    return 0.5f * erfcf(-z * 0.70710678f);
-}
+// a scope's radius, of the screen's height
+#define ZM_SCOPE_RADIUS 0.46f
 
-// a scope: black from 0.46 of the height out (its edge smoothed over a
-// pixel), darkening into it from 0.44 (a normal curve 0.033 wide: 11 % at
-// 0.40, half at 0.44)
+// a scope: solid black from ZM_SCOPE_RADIUS out, clear inside, its edge
+// smoothed over a pixel (each texel's share outside the circle), so at any
+// size the same circle, made at the screen's own pixels
 static void ZM_Scope(zoomMask_t *m, int w, int h)
 {
-    const float R = 0.46f * h, mid = 0.44f * h, sig = 0.033f * h;
-    const float r0 = mid - 4.0f * sig;
-    const int   n = 1024;
-    const float step = (R - r0) / n;
-    float       lut[n + 2];
+    const float R = ZM_SCOPE_RADIUS * h;
 
     ZM_Quad(m, w, h, R, R);
-    for (int i = 0; i <= n + 1; i++) {
-        lut[i] = ZM_Phi((r0 + i * step - mid) / sig);
-    }
     for (int j = 0; j < m->qh; j++) {
         const float dy = m->yt + j + 0.5f - h * 0.5f;
 
         for (int i = 0; i < m->qw; i++) {
-            const float dx = m->xl + i + 0.5f - w * 0.5f, r = sqrtf(dx * dx + dy * dy);
-            const float c = Com_Clamp(0.0f, 1.0f, r - R + 0.5f);
-            float       rim = 0.0f;
+            const float dx = m->xl + i + 0.5f - w * 0.5f;
 
-            if (r > r0) {
-                const float t = Q_min((float)n, (r - r0) / step);
-                const int   k = (int)t;
-
-                rim = lut[k] + (lut[k + 1] - lut[k]) * (t - k);
-            }
-            ZM_Set(m, i, j, c + (1.0f - c) * rim);
+            ZM_Set(m, i, j, sqrtf(dx * dx + dy * dy) - R + 0.5f);
         }
     }
 }
@@ -258,21 +264,26 @@ static void ZM_Box(float (*boxes)[4], int *n, int x, int y, int w, int h)
 ================
 ZM_Layout
 
-What is drawn with a mask, worked out with it: the mask four times
-(mirrored right and down: an odd size's middle column and row once), the
-black round it, and the lines as boxes on whole pixels, the crosshair's
-way. The scope's a pixel more than a 1080-line screen's share (85 %
-black; 2 pixels at 1080 and 1440 lines, 3 at 2160): a cross, and the
-Kar98's, the line open 0.047 of the height either side of the middle, a
-post twice as thick from below narrowing to a point at the middle (the
-real scope's; 0.012 of the height long, three times its width at least,
-drawn smoothed as a shape). The binoculars' two
+What is drawn with a mask, worked out at the draw for a new mask or a new
+width (a few boxes): the mask four times (mirrored right and down: an odd
+size's middle column and row once), the black round it, and the lines as
+boxes on whole pixels, the crosshair's way. The scopes' lines solid black,
+c pixels wide (ZM_LineWidth: cg_scope_thickness, 2 by default, 4 at most,
+at 1080 lines and in proportion at every size, whole: at 2, 1 at 720, 2 at
+1080 and 1200, 3 at 1440, 4 at 2160): the same look at any resolution, and
+an even width exactly on the middle; drawn with the black. (CS:GO's AWP at
+rest is cl_crosshair_sniper_width pixels at every size, 1 by default,
+thinner as the screen grows.) The Springfield's (and the spy
+camera's) a cross; the Kar98's the line open 0.047 of the height either
+side of the middle, a post twice as thick from below narrowing to a point
+at the middle (the real scope's; 0.012 of the height long, three times its
+width at least, drawn smoothed as a shape). The binoculars' two
 (90 %): a line 0.5 of the unit across, ticks every 0.05 up from it (the
 middle and the ends twice as tall), and down from its middle a line 0.1
 long crossed every 0.025
 ================
 */
-static void ZM_Layout(zoomMask_t *m, int kind, int w, int h)
+static void ZM_Layout(zoomMask_t *m, int kind, int w, int h, int c)
 {
     const int   xm = (w + 1) / 2, ym = (h + 1) / 2, rw = m->qw - (w & 1), bh = m->qh - (h & 1);
     const float s1 = (float)rw / m->qw, t1 = (float)bh / m->qh;
@@ -284,33 +295,33 @@ static void ZM_Layout(zoomMask_t *m, int kind, int w, int h)
     };
 
     memcpy(m->quads, quads, sizeof(quads));
-    m->numBlack = m->numLines[0] = m->numLines[1] = 0;
-    ZM_Box(m->black, &m->numBlack, 0, 0, m->xl, h);
-    ZM_Box(m->black, &m->numBlack, w - m->xl, 0, m->xl, h);
-    ZM_Box(m->black, &m->numBlack, m->xl, 0, w - 2 * m->xl, m->yt);
-    ZM_Box(m->black, &m->numBlack, m->xl, h - m->yt, w - 2 * m->xl, m->yt);
+    m->lw          = c;
+    m->numSolid[0] = m->numSolid[1] = m->numLines = 0;
+    ZM_Box(m->solid[0], &m->numSolid[0], 0, 0, m->xl, h);
+    ZM_Box(m->solid[0], &m->numSolid[0], w - m->xl, 0, m->xl, h);
+    ZM_Box(m->solid[0], &m->numSolid[0], m->xl, 0, w - 2 * m->xl, m->yt);
+    ZM_Box(m->solid[0], &m->numSolid[0], m->xl, h - m->yt, w - 2 * m->xl, m->yt);
 
     if (kind == ZM_SCOPE) {
-        const int   t  = Q_max(1, (int)floorf(h / 1080.0f + 0.5f)) + 1;
-        const float R  = 0.46f * h;
+        const float R  = ZM_SCOPE_RADIUS * h;
         const int   x0 = (int)floorf(w * 0.5f - R), x1 = (int)ceilf(w * 0.5f + R);
         const int   y0 = (int)floorf(h * 0.5f - R), y1 = (int)ceilf(h * 0.5f + R);
-        const int   lx = (w - t) / 2, ly = (h - t) / 2;
+        const int   ly = (h - c) / 2;
         const int   g = (w - 2 * (int)floorf(0.047f * h + 0.5f)) / 2;
-        const int   p = 2 * t, px = (w - p) / 2, tip = Q_max(3 * p, (int)floorf(0.012f * h + 0.5f));
+        const int   p = 2 * c, px = (w - p) / 2, tip = Q_max(3 * p, (int)floorf(0.012f * h + 0.5f));
 
-        // (the vertical line in two, the crossing drawn once)
-        ZM_Box(m->lines[0], &m->numLines[0], x0, ly, x1 - x0, t);
-        ZM_Box(m->lines[0], &m->numLines[0], lx, y0, t, ly - y0);
-        ZM_Box(m->lines[0], &m->numLines[0], lx, ly + t, t, y1 - ly - t);
-        ZM_Box(m->lines[1], &m->numLines[1], x0, ly, g - x0, t);
-        ZM_Box(m->lines[1], &m->numLines[1], w - g, ly, x1 - (w - g), t);
-        ZM_Box(m->lines[1], &m->numLines[1], px, h / 2 + tip, p, y1 - h / 2 - tip);
+        memcpy(m->solid[1], m->solid[0], sizeof(m->solid[0]));
+        m->numSolid[1] = m->numSolid[0];
+        // (solid, so the crossing drawn twice)
+        ZM_Box(m->solid[0], &m->numSolid[0], x0, ly, x1 - x0, c);
+        ZM_Box(m->solid[0], &m->numSolid[0], (w - c) / 2, y0, c, y1 - y0);
+        ZM_Box(m->solid[1], &m->numSolid[1], x0, ly, g - x0, c);
+        ZM_Box(m->solid[1], &m->numSolid[1], w - g, ly, x1 - (w - g), c);
+        ZM_Box(m->solid[1], &m->numSolid[1], px, h / 2 + tip, p, y1 - h / 2 - tip);
         m->tip[0] = px;
         m->tip[1] = h / 2;
         m->tip[2] = p;
         m->tip[3] = tip;
-        m->lineAlpha = 0.85f;
     } else {
         const float u  = ZM_BinocularUnit(w, h);
         const int   t  = Q_max(1, (int)floorf(2.0f * h / 1080.0f + 0.5f));
@@ -319,20 +330,19 @@ static void ZM_Layout(zoomMask_t *m, int kind, int w, int h)
         const int   tick = Q_max(t, (int)floorf(0.015f * u + 0.5f)), big = Q_max(t, (int)floorf(0.03f * u + 0.5f));
         const int   down = (int)floorf(0.1f * u + 0.5f), cross = Q_max(1, (int)floorf(0.008f * u + 0.5f));
 
-        ZM_Box(m->lines[0], &m->numLines[0], lx - half, ly, 2 * half + t, t);
+        ZM_Box(m->lines, &m->numLines, lx - half, ly, 2 * half + t, t);
         for (int i = -5; i <= 5; i++) {
             const int x = lx + (int)floorf(i * 0.05f * u + 0.5f), th = i % 5 ? tick : big;
 
-            ZM_Box(m->lines[0], &m->numLines[0], x, ly - th, t, th);
+            ZM_Box(m->lines, &m->numLines, x, ly - th, t, th);
         }
-        ZM_Box(m->lines[0], &m->numLines[0], lx, ly + t, t, down - t);
+        ZM_Box(m->lines, &m->numLines, lx, ly + t, t, down - t);
         for (int j = 1; j <= 4; j++) {
             const int y = ly + (int)floorf(j * 0.025f * u + 0.5f);
 
-            ZM_Box(m->lines[0], &m->numLines[0], lx - cross, y, cross, t);
-            ZM_Box(m->lines[0], &m->numLines[0], lx + t, y, cross, t);
+            ZM_Box(m->lines, &m->numLines, lx - cross, y, cross, t);
+            ZM_Box(m->lines, &m->numLines, lx + t, y, cross, t);
         }
-        m->lineAlpha = 230.0f / 255.0f;
     }
 }
 
@@ -345,7 +355,6 @@ static void ZM_Make(zoomMask_t *m, int kind, int w, int h)
     } else {
         ZM_Binoculars(m, w, h);
     }
-    ZM_Layout(m, kind, w, h);
     m->madeMs = Sys_Milliseconds() - start;
 }
 
@@ -390,6 +399,7 @@ static void ZM_Finish(int kind)
         m->shader = re.RegisterTexture2D(zm_names[kind], m->texels.data(), m->qw, m->qh);
         m->refSeq = uii.GetRefSequence();
         m->stamp  = UI_BakeStamp();
+        m->lw     = 0; // (its lines worked out at the draw)
         std::vector<byte>().swap(m->texels);
         Com_DPrintf("HUD extras: %s %dx%d made in %d ms, waited for %d, registered in %d\n", zm_names[kind], m->qw, m->qh, m->madeMs,
                     made - start, Sys_Milliseconds() - made);
@@ -423,17 +433,23 @@ void UI_DrawZoomOverlay(int type, float alpha)
     if (!m->shader) {
         return;
     }
+    // (worked out for a new mask or a new width)
+    const int c = ZM_LineWidth(m->h);
+    if (m->lw != c) {
+        ZM_Layout(m, kind, m->w, m->h, c);
+    }
 
     re.SetColor(color);
     for (const float *q : m->quads) {
         re.DrawStretchPic(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], m->shader);
     }
     color[0] = color[1] = color[2] = 0.0f;
-    re.DrawBoxes((const float (*)[4])m->black, m->numBlack, color);
-    color[3] = m->lineAlpha * alpha;
-    re.DrawBoxes((const float (*)[4])m->lines[kar], m->numLines[kar], color);
+    re.DrawBoxes((const float (*)[4])m->solid[kar], m->numSolid[kar], color);
     if (kar) {
-        RL_Shape(m->tip[0], m->tip[1], m->tip[2], m->tip[3], "poly 1 1 1 1 0.5 0 1 1 0 1", {0, 0, 0, color[3]}, 1.0f);
+        RL_Shape(m->tip[0], m->tip[1], m->tip[2], m->tip[3], "poly 1 1 1 1 0.5 0 1 1 0 1", {0, 0, 0, alpha}, 1.0f);
+    } else if (kind == ZM_BINOCULARS) {
+        color[3] = alpha * 230.0f / 255.0f; // (90 %)
+        re.DrawBoxes((const float (*)[4])m->lines, m->numLines, color);
     }
     re.SetColor(NULL);
 }
@@ -1482,4 +1498,6 @@ void UI_Extras_Init(void)
 {
     // the DM console's window not drawn (its alphacvar): the typing line instead
     Cvar_Get("ui_hud_dmconsole", "0", 0);
+    // (registered now, so it is listed and archived before a scope is drawn)
+    ZM_WidthCvar();
 }

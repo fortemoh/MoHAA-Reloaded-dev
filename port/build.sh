@@ -66,9 +66,18 @@ case "$FLAVOR" in
 		esac
 		SRC_DIR="$OMM_BUILD/$FLAVOR-src"
 		if [ "$(cat "$SRC_DIR/.metal-ref" 2>/dev/null)" != "$REF" ]; then
+			OLD_REF="$(cat "$SRC_DIR/.metal-ref" 2>/dev/null || true)"
 			rm -rf "$SRC_DIR"
 			mkdir -p "$SRC_DIR"
 			git -C "$OMM_ROOT" archive "$REF" | tar -x -C "$SRC_DIR"
+			# git archive dates each file at its commit's time, so a file that differs from the last ref's can be older
+			# than the object built from it (a ref earlier than that build) and the build keeps the object: session
+			# 115's "before" was the "after". The files that differ are dated now (every file without a last ref).
+			if [ -n "$OLD_REF" ] && git -C "$OMM_ROOT" cat-file -e "$OLD_REF^{commit}" 2>/dev/null; then
+				git -C "$OMM_ROOT" diff --name-only -z "$OLD_REF" "$REF" | (cd "$SRC_DIR" && xargs -0 touch -c)
+			else
+				find "$SRC_DIR" -type f -exec touch {} +
+			fi
 			echo "$REF" > "$SRC_DIR/.metal-ref"
 		fi
 		export GIT_CEILING_DIRECTORIES="$OMM_BUILD"
