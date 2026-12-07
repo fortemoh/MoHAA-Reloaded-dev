@@ -30,7 +30,9 @@ int oldsize = 0;
 
 // Changed in 2.0
 //  Network message profiling has been enabled starting Spearhead 2.0
-#define NET_MESSAGE_PROFILING 1
+// Off here: it counted every byte, string and field written, for a table
+// only the changeVectors command prints
+#define NET_MESSAGE_PROFILING 0
 
 //===================
 // Constants for protocol version 15
