@@ -249,6 +249,9 @@ CM_BoundBrush
 =================
 */
 void CM_BoundBrush( cbrush_t *b ) {
+	static const vec3_t axes[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+	int i;
+
 	b->bounds[0][0] = -b->sides[0].plane->dist;
 	b->bounds[1][0] = b->sides[1].plane->dist;
 
@@ -257,6 +260,11 @@ void CM_BoundBrush( cbrush_t *b ) {
 
 	b->bounds[0][2] = -b->sides[4].plane->dist;
 	b->bounds[1][2] = b->sides[5].plane->dist;
+
+	b->axial = b->numsides >= 6;
+	for ( i = 0; b->axial && i < 6; i++ ) {
+		b->axial = VectorCompare( b->sides[i].plane->normal, axes[i] );
+	}
 }
 
 

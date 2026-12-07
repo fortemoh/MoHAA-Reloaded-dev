@@ -793,6 +793,17 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			continue;
 		}
 
+		// a box brush the swept box stays clear of: one of its six axial
+		// planes would rule it out below. A cylinder that reaches past its
+		// box is tested: one wider than the box (radius over the box's y),
+		// or one tilted in the frame of a pitched or rolled brush model
+		if( b->axial
+			&& ( !sphere.use || ( sphere.radius + fabs( sphere.offset[0] ) <= tw->size[1][0]
+				&& sphere.radius + fabs( sphere.offset[1] ) <= tw->size[1][1] ) )
+			&& !CM_BoundsIntersect( tw->bounds[0], tw->bounds[1], b->bounds[0], b->bounds[1] ) ) {
+			continue;
+		}
+
 		CM_TraceThroughBrush( tw, b );
 		if( !tw->trace.fraction ) {
 			return;

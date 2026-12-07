@@ -88,6 +88,7 @@ typedef struct {
 	int			shaderNum;		// the shader that determined the contents
 	int			contents;
 	vec3_t		bounds[2];
+	qboolean	axial;			// its first six sides are the axial planes, so bounds is its box
 	int			numsides;
 	cbrushside_t	*sides;
 	int			checkcount;		// to avoid repeated testings
