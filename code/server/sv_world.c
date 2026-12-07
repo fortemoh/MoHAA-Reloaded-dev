@@ -834,6 +834,17 @@ void SV_Trace( trace_t *results, const vec3_t start, const vec3_t mins, const ve
 		}
 	}
 
+	// A hit trace tests spheres up to 40 units outside a player's box
+	// (CM_TraceDeepSimple), so it takes in players that near the line too.
+	// Stock doesn't: a bullet along a world axis has a thin box of its own
+	// and passes through a leaning head or an arm (SD-101)
+	if ( traceDeep ) {
+		for ( i=0 ; i<3 ; i++ ) {
+			clip.boxmins[i] -= 40;
+			clip.boxmaxs[i] += 40;
+		}
+	}
+
 	// clip to other solid entities
 	SV_ClipMoveToEntities( &clip );
 
