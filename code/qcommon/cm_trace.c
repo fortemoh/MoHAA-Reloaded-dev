@@ -803,6 +803,11 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cPatch_t *patch;
 	cTerrain_t *terrain;
 	const qboolean box = !sphere.use;	// CM_TraceMissesBounds: not a capsule
+	// a capsule that stays inside its box can skip brushes too: one no wider
+	// than the box (radius within the box's y) and not tilted in the frame of
+	// a pitched or rolled bmodel
+	const qboolean inBox = box || ( sphere.radius + fabs( sphere.offset[ 0 ] ) <= tw->size[ 1 ][ 0 ]
+		&& sphere.radius + fabs( sphere.offset[ 1 ] ) <= tw->size[ 1 ][ 1 ] );
 
 	// test box position against all brushes in the leaf
 	for( k = 0; k<leaf->numLeafBrushes; k++ ) {
@@ -816,7 +821,7 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			continue;
 		}
 
-		if( box && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) {
+		if( inBox && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) {
 			continue;
 		}
 
