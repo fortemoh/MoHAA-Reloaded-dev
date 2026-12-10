@@ -169,7 +169,7 @@ void SV_Netchan_TransmitNextInQueue(client_t *client)
 		SV_Netchan_Encode(client, &netbuf->msg, netbuf->clientCommandString);
 #endif
 
-    Netchan_Transmit(&client->netchan, netbuf->msg.cursize, netbuf->msg.data, sv_netprofile->integer ? &client->netprofile.downstream : NULL);
+    Netchan_Transmit(&client->netchan, netbuf->msg.cursize, netbuf->msg.data);
 
 	// pop from queue
 	client->netchan_start_queue = netbuf->next;
@@ -197,7 +197,7 @@ int SV_Netchan_TransmitNextFragment(client_t *client)
 {
 	if(client->netchan.unsentFragments)
 	{
-		Netchan_TransmitNextFragment(&client->netchan, sv_netprofile->integer ? &client->netprofile.downstream : NULL);
+		Netchan_TransmitNextFragment(&client->netchan);
 		return SV_RateMsec(client);
 	}
 	else if(client->netchan_start_queue)
@@ -250,7 +250,7 @@ void SV_Netchan_Transmit( client_t *client, msg_t *msg)
 		if(client->compat)
 			SV_Netchan_Encode(client, msg, client->lastClientCommandString);
 #endif
-        Netchan_Transmit(&client->netchan, msg->cursize, msg->data, sv_netprofile->integer ? &client->netprofile.downstream : NULL);
+        Netchan_Transmit(&client->netchan, msg->cursize, msg->data);
 	}
 }
 
@@ -261,7 +261,7 @@ Netchan_SV_Process
 */
 qboolean SV_Netchan_Process( client_t *client, msg_t *msg ) {
 	int ret;
-	ret = Netchan_Process( &client->netchan, msg, sv_netprofile->integer ? &client->netprofile.upstream : NULL );
+	ret = Netchan_Process( &client->netchan, msg );
 	if (!ret)
 		return qfalse;
 
@@ -271,172 +271,5 @@ qboolean SV_Netchan_Process( client_t *client, msg_t *msg ) {
 #endif
 
 	return qtrue;
-}
-
-/*
-=================
-SV_NET_OutOfBandPrint
-=================
-*/
-void SV_NET_OutOfBandPrint(netprofclient_t* netprof, netadr_t adr, const char* format, ...) {
-    va_list	argptr;
-    char	string[MAX_MSGLEN];
-
-    va_start(argptr, format);
-    Q_vsnprintf(string, sizeof(string), format, argptr);
-    va_end(argptr);
-
-	NET_OutOfBandPrint(NS_SERVER, adr, "%s", string);
-
-	if (sv_netprofile->integer && netprof) {
-		NetProfileAddPacket(&netprof->downstream, strlen(string), NETPROF_PACKET_MESSAGE);
-	}
-}
-
-/*
-=================
-SV_NET_UpdateClientNetProfileInfo
-=================
-*/
-void SV_NET_UpdateClientNetProfileInfo(netprofclient_t* netprofile, int rate) {
-	int time;
-
-	if (!netprofile->initialized) {
-		memset(netprofile, 0, sizeof(*netprofile));
-		netprofile->initialized = qtrue;
-	}
-
-	if (netprofile->rate != rate) {
-		netprofile->rate = rate;
-	}
-
-	// set the update time
-    time = Com_Milliseconds();
-
-    netprofile->downstream.updateTime = time;
-    netprofile->upstream.updateTime = time;
-}
-
-/*
-=================
-SV_NET_UpdateAllNetProfileInfo
-=================
-*/
-void SV_NET_UpdateAllNetProfileInfo() {
-	client_t *client;
-	int i;
-
-	if (!sv_netprofile->integer) {
-		//
-		// Clear all netprofile fields
-		//
-
-		svs.netprofile.initialized = qfalse;
-
-		for (i = 0; i < svs.iNumClients; i++) {
-			svs.clients[i].netprofile.initialized = qfalse;
-		}
-
-		return;
-	}
-
-	SV_NET_UpdateClientNetProfileInfo(&svs.netprofile, sv_maxRate->integer);
-
-    for (i = 0; i < svs.iNumClients; i++) {
-		client = &svs.clients[i];
-		if (client->state != CS_ACTIVE || !client->gentity) {
-			client->netprofile.initialized = qfalse;
-			continue;
-		}
-
-		SV_NET_UpdateClientNetProfileInfo(&client->netprofile, client->rate);
-    }
-}
-
-/*
-=================
-SV_NET_CalcTotalNetProfile
-=================
-*/
-void SV_NET_CalcTotalNetProfile(netprofclient_t* netprofile, qboolean server) {
-	client_t *client;
-	int i;
-	int numValidClients;
-
-	numValidClients = 0;
-	memset(netprofile, 0, sizeof(*netprofile));
-
-    if (server) {
-        NetProfileCalcStats(&svs.netprofile.downstream, 0);
-        NetProfileCalcStats(&svs.netprofile.upstream, 0);
-    } else {
-        NetProfileCalcStats(&svs.netprofile.downstream, 500);
-        NetProfileCalcStats(&svs.netprofile.upstream, 500);
-    }
-
-	for (i = 0; i < svs.iNumClients; i++) {
-		client = &svs.clients[i];
-		if (client->state != CS_ACTIVE || !client->gentity) {
-			client->netprofile.initialized = qfalse;
-			continue;
-		}
-
-		if (server) {
-			NetProfileCalcStats(&client->netprofile.downstream, 0);
-			NetProfileCalcStats(&client->netprofile.upstream, 0);
-		} else {
-			NetProfileCalcStats(&client->netprofile.downstream, 500);
-			NetProfileCalcStats(&client->netprofile.upstream, 500);
-		}
-
-		numValidClients++;
-
-		netprofile->rate += client->netprofile.rate;
-		netprofile->downstream.totalSize += client->netprofile.downstream.totalSize;
-		netprofile->downstream.bytesPerSec += client->netprofile.downstream.bytesPerSec;
-		netprofile->downstream.numDropped += client->netprofile.downstream.numDropped;
-		netprofile->downstream.percentDropped += client->netprofile.downstream.percentDropped;
-		netprofile->downstream.percentFragmented += client->netprofile.downstream.percentFragmented;
-		netprofile->downstream.numFragmented += client->netprofile.downstream.numFragmented;
-		netprofile->downstream.totalBytesConnectionLess += client->netprofile.downstream.totalBytesConnectionLess;
-		netprofile->downstream.percentConnectionLess += client->netprofile.downstream.percentConnectionLess;
-		netprofile->downstream.totalPackets += client->netprofile.downstream.totalPackets;
-		netprofile->downstream.packetsPerSec += client->netprofile.downstream.packetsPerSec;
-		netprofile->upstream.totalSize += client->netprofile.upstream.totalSize;
-		netprofile->upstream.bytesPerSec += client->netprofile.upstream.bytesPerSec;
-		netprofile->upstream.numDropped += client->netprofile.upstream.numDropped;
-		netprofile->upstream.percentDropped += client->netprofile.upstream.percentDropped;
-		netprofile->upstream.percentFragmented += client->netprofile.upstream.percentFragmented;
-		netprofile->upstream.numFragmented += client->netprofile.upstream.numFragmented;
-		netprofile->upstream.totalBytesConnectionLess += client->netprofile.upstream.totalBytesConnectionLess;
-		netprofile->upstream.percentConnectionLess += client->netprofile.upstream.percentConnectionLess;
-		netprofile->upstream.totalPackets += client->netprofile.upstream.totalPackets;
-		netprofile->upstream.packetsPerSec += client->netprofile.upstream.packetsPerSec;
-	}
-
-	if (numValidClients && netprofile->rate) {
-		netprofile->rate /= numValidClients;
-	}
-
-    netprofile->downstream.totalSize += svs.netprofile.downstream.totalSize;
-    netprofile->downstream.bytesPerSec += svs.netprofile.downstream.bytesPerSec;
-    netprofile->downstream.numDropped += svs.netprofile.downstream.numDropped;
-    netprofile->downstream.percentDropped += svs.netprofile.downstream.percentDropped;
-    netprofile->downstream.percentFragmented += svs.netprofile.downstream.percentFragmented;
-    netprofile->downstream.numFragmented += svs.netprofile.downstream.numFragmented;
-    netprofile->downstream.totalBytesConnectionLess += svs.netprofile.downstream.totalBytesConnectionLess;
-    netprofile->downstream.percentConnectionLess += svs.netprofile.downstream.percentConnectionLess;
-    netprofile->downstream.totalPackets += svs.netprofile.downstream.totalPackets;
-    netprofile->downstream.packetsPerSec += svs.netprofile.downstream.packetsPerSec;
-    netprofile->upstream.totalSize += svs.netprofile.upstream.totalSize;
-    netprofile->upstream.bytesPerSec += svs.netprofile.upstream.bytesPerSec;
-    netprofile->upstream.numDropped += svs.netprofile.upstream.numDropped;
-    netprofile->upstream.percentDropped += svs.netprofile.upstream.percentDropped;
-    netprofile->upstream.percentFragmented += svs.netprofile.upstream.percentFragmented;
-    netprofile->upstream.numFragmented += svs.netprofile.upstream.numFragmented;
-    netprofile->upstream.totalBytesConnectionLess += svs.netprofile.upstream.totalBytesConnectionLess;
-    netprofile->upstream.percentConnectionLess += svs.netprofile.upstream.percentConnectionLess;
-    netprofile->upstream.totalPackets += svs.netprofile.upstream.totalPackets;
-    netprofile->upstream.packetsPerSec += svs.netprofile.upstream.packetsPerSec;
 }
 

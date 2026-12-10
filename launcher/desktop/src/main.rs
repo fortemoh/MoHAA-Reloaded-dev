@@ -251,17 +251,17 @@ impl State {
         self.settings.game = self.game;
         let Some(folder) = &self.folder else { return };
         let Ok(json) = serde_json::to_string_pretty(&self.settings) else { return };
-        // a new file in place of the old one, readable by the player only: it holds passwords
+        // a new file in place of the old one, readable by the player only from its first byte: it holds
+        // passwords (a temporary file left by a launcher stopped mid-save goes first: it keeps its own mode)
         let path = folder.join(SETTINGS_FILE);
         let tmp = folder.join(format!("{SETTINGS_FILE}.tmp"));
-        let written = std::fs::write(&tmp, json).is_ok() && {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::rename(&tmp, &path).is_ok()
-        };
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = options.open(&tmp).and_then(|mut file| std::io::Write::write_all(&mut file, json.as_bytes())).is_ok()
+            && std::fs::rename(&tmp, &path).is_ok();
         if !written {
             let _ = std::fs::remove_file(&tmp);
         }

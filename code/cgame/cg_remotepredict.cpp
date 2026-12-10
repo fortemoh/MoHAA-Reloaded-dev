@@ -51,6 +51,9 @@ static cvar_t *cg_remotePrediction;
 static cvar_t *cg_remotePredictionMaxLead;
 static cvar_t *cg_remotePredictionPush;
 static cvar_t *cg_remotePredictionSmooth;
+static cvar_t *cg_remotePredictionPose;
+static cvar_t *cg_remotePredictionPlace;
+static cvar_t *cl_movesubgrid;
 
 #define RP_MAX_ENTS  MAX_CLIENTS // players are entities 0..MAX_CLIENTS-1
 #define RP_DRAWN     16          // server frames of where a player was drawn (800 ms at 20 Hz)
@@ -60,6 +63,23 @@ static cvar_t *cg_remotePredictionSmooth;
 #define RP_FLOORMAX  8           // floor checks at most (128 units of move)
 #define RP_EASE_MSEC 25.0f       // a grounded player's height eases onto a new step this fast (time constant)
 #define RP_WALK_NORMAL 0.7f      // bg_pmove's MIN_WALK_NORMAL: steeper ground can't be walked on
+#define RP_OVERCLIP    1.001f    // bg_pmove's OVERCLIP: a slide leaves the plane it is clipped to by a hair
+#define RP_NUDGE       0.05f     // and by this much (units) when it meets the same plane again
+#define RP_POSE_SLOTS  4         // a player's legs are animation slots 0 and 1, the torso 2 and 3
+#define RP_POSE_FADE_MSEC 30.0f  // a new snapshot's change of pose fades in this fast (a third left after it)
+#define RP_PELVIS_BONE 3         // bg_local.h's PELVIS_TAG: its roll is 0.8 of the lean (PmoveAdjustAngleSettings)
+#define RP_LEAN_PELVIS 0.8f
+#define RP_SKEL_LOOP   32        // the skeleton flag of an animation that repeats (animate.h's ANIM_LOOP)
+
+// what a snapshot says of a player's pose
+typedef struct {
+    int      serverTime;
+    rpSlot_t slot[RP_POSE_SLOTS];
+    float    actionWeight;
+    float    roll[NUM_BONE_CONTROLLERS]; // the bone controllers' roll: all of it is lean
+} rpPose_t;
+
+enum { RPV_ACTION = RP_POSE_SLOTS, RPV_LEAN, RPV_COUNT }; // the pose values that fade: the slots' weights, then these
 
 // where a player was drawn for a server frame: the frame whose cg.time + lead
 // came nearest it
@@ -92,6 +112,24 @@ typedef struct {
     float  easedZ; // the drawn height while on the ground, eased onto each new step
     int    wasAir; // the newest record had them in the air (a landing snaps)
 
+    // the pose (Added)
+    rpPose_t   pose[2]; // the newest snapshot's and the one before
+    int        poseCount;
+    int        frameTime;    // cg.time of the frame the prediction last ran for them
+    float      frameHorizon; // and its horizon
+    int        poseValid;
+    int        poseFrom; // serverTime of the snapshot the drawn pose came from
+    float      poseShown[RPV_COUNT];
+    float      poseOffset[RPV_COUNT]; // a new snapshot's change, being faded out
+    int        poseTurning;                    // the legs were left at stock's time: changing direction, or due to
+    rpRhythm_t rhythm;                         // their changes of direction
+    int        poseAnim[RP_POSE_SLOTS];        // the animation each slot was drawn with, -1 none
+    float      poseTime[RP_POSE_SLOTS];        // and how far into it
+    float      timeOffset[RP_POSE_SLOTS];      // a change of the legs' time, being faded out
+    rpSlot_t   ghost[RP_POSE_SLOTS / 2];       // per pair: an animation the server replaced in its slot, fading out
+    float      leanRoll[NUM_BONE_CONTROLLERS]; // each bone controller's roll per degree of lean, as last seen
+    quat_t     boneQuat[NUM_BONE_CONTROLLERS];
+
     rpDrawn_t drawn[RP_DRAWN];
     int       drawnHead;
     int       drawnCount;
@@ -102,6 +140,8 @@ static rpServer_t s_server;
 static rpLearn_t  s_learn;
 static rpLead_t   s_lead;
 static byte       s_isWeapon[MAX_MODELS]; // 0 unknown, 1 weapon, 2 not
+
+static rpClickLead_t s_clickLead;
 
 // legs animation classes, cached per (model, anim)
 #define RP_ANIM_CACHE 4096
@@ -117,6 +157,7 @@ static qboolean   s_readGap;        // snapshots went unread (prediction off): t
 // per frame (CG_RP_BeginFrame): only a snapshot changes them
 static qboolean s_frameActive;
 static float    s_frameLead;
+static int      s_place; // cg_remotePredictionPlace
 
 void CG_RP_RegisterCvars(void)
 {
@@ -129,6 +170,14 @@ void CG_RP_RegisterCvars(void)
     cg_remotePredictionPush = cgi.Cvar_Get("cg_remotePredictionPush", "1", CVAR_ARCHIVE);
     // a new snapshot's correction fades out: a third of it left after that many ms (0: none)
     cg_remotePredictionSmooth = cgi.Cvar_Get("cg_remotePredictionSmooth", "15", CVAR_ARCHIVE);
+    // Added: pose the player for the same time as the position (their lean,
+    // crossblends such as crouching, and how far into its animations)
+    cg_remotePredictionPose = cgi.Cvar_Get("cg_remotePredictionPose", "1", CVAR_ARCHIVE);
+    // Added: place the predicted move in the map as bg_pmove moves a player
+    // (CG_RP_Slide, CG_RP_WalkPiece and CG_RP_Place say what changes). 0: the
+    // placement from before, kept as a way back
+    cg_remotePredictionPlace = cgi.Cvar_Get("cg_remotePredictionPlace", "1", CVAR_ARCHIVE);
+    cl_movesubgrid = cgi.Cvar_Get("cl_movesubgrid", "1", 0);
 }
 
 void CG_RP_Init(void)
@@ -140,6 +189,7 @@ void CG_RP_Init(void)
     memset(s_animKey, 0, sizeof(s_animKey));
     RP_LearnReset(&s_learn);
     RP_LeadReset(&s_lead);
+    RP_ClickReset(&s_clickLead);
     s_server.oldCmdScale = 0;
     s_server.frameMsec   = fps > 0 ? 1000 / fps : 50;
 
@@ -201,32 +251,17 @@ static void CG_RP_Anim(int modelindex, int anim, rpAnim_t *out)
     s_animVal[slot] = *out;
 }
 
-// the legs slot (frameInfo 0 or 1) holding the newest animation: the one whose
-// index just changed, else the one whose weight is rising, else the heavier one
+// the legs slot (frameInfo 0 or 1) holding the newest animation (RP_NewestLegs)
 static int CG_RP_LegsSlot(rpEnt_t *e, const entityState_t *es)
 {
-    int slot = e->legsSlot;
+    const int   index[2]  = {es->frameInfo[0].index, es->frameInfo[1].index};
+    const float weight[2] = {es->frameInfo[0].weight, es->frameInfo[1].weight};
+    const int   slot      = RP_NewestLegs(index, weight, e->haveLegs ? e->legs : NULL, e->legsW, e->legsSlot);
 
-    if (e->haveLegs) {
-        const int c0 = es->frameInfo[0].index != e->legs[0];
-        const int c1 = es->frameInfo[1].index != e->legs[1];
-
-        if (c0 != c1) {
-            slot = c0 ? 0 : 1;
-        } else if (es->frameInfo[0].weight > e->legsW[0] + 1e-3f) {
-            slot = 0;
-        } else if (es->frameInfo[1].weight > e->legsW[1] + 1e-3f) {
-            slot = 1;
-        } else if (es->frameInfo[slot].weight < 0.5f) {
-            slot ^= 1;
-        }
-    } else {
-        slot = es->frameInfo[0].weight >= es->frameInfo[1].weight ? 0 : 1;
-    }
-    e->legs[0]  = es->frameInfo[0].index;
-    e->legs[1]  = es->frameInfo[1].index;
-    e->legsW[0] = es->frameInfo[0].weight;
-    e->legsW[1] = es->frameInfo[1].weight;
+    e->legs[0]  = index[0];
+    e->legs[1]  = index[1];
+    e->legsW[0] = weight[0];
+    e->legsW[1] = weight[1];
     e->legsSlot = slot;
     e->haveLegs = 1;
     return slot;
@@ -341,11 +376,36 @@ static void CG_RP_Measure(const snapshot_t *snap)
     cgi.Lagometer_Prediction(snap->serverTime, s_frameLead, players, players ? sum / players : 0.0f, worst);
 }
 
+// the pose in a snapshot, kept with the one before
+static void CG_RP_IngestPose(rpEnt_t *e, const entityState_t *es, int serverTime, int reset)
+{
+    rpPose_t *p;
+
+    if (reset) {
+        e->poseCount = 0;
+    }
+    e->pose[1]   = e->pose[0];
+    e->poseCount = Q_min(e->poseCount + 1, 2);
+    p            = &e->pose[0];
+    p->serverTime   = serverTime;
+    p->actionWeight = es->actionWeight;
+    for (int i = 0; i < RP_POSE_SLOTS; i++) {
+        p->slot[i].index  = es->frameInfo[i].index;
+        p->slot[i].time   = es->frameInfo[i].time;
+        p->slot[i].weight = es->frameInfo[i].weight;
+    }
+    for (int i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+        p->roll[i] = es->bone_tag[i] >= 0 ? AngleNormalize180(es->bone_angles[i][ROLL]) : 0;
+    }
+}
+
 static void CG_RP_Ingest(const snapshot_t *snap)
 {
     // our own lead: which of our commands this snapshot had run
     if (!cg.demoPlayback && snap->ps.clientNum == cg.clientNum) {
         RP_LeadPush(&s_lead, snap->serverTime, snap->ps.commandTime, CG_RP_NextCmdTime(snap->ps.commandTime));
+        s_clickLead.frameMsec = s_server.frameMsec;
+        RP_ClickAck(&s_clickLead, snap->serverTime, snap->ps.commandTime);
     }
 
     for (int i = 0; i < snap->numEntities; i++) {
@@ -395,6 +455,12 @@ static void CG_RP_Ingest(const snapshot_t *snap)
         }
 
         RP_Ingest(&e->rp, &o, &s_server);
+        CG_RP_IngestPose(e, es, snap->serverTime, o.reset);
+        if (o.reset) {
+            memset(&e->rhythm, 0, sizeof(e->rhythm));
+        } else {
+            RP_RhythmObserve(&e->rhythm, snap->serverTime, &o.legs);
+        }
         e->lastServerTime = snap->serverTime;
         e->prevVel[0]     = o.velocity[0];
         e->prevVel[1]     = o.velocity[1];
@@ -417,7 +483,11 @@ Drawing
 static float CG_RP_Lead(void)
 {
     const int max  = cg_remotePredictionMaxLead->integer;
-    float     lead = RP_LeadMean(&s_lead, s_server.frameMsec);
+    float     lead = RP_ClickMean(&s_clickLead);
+
+    if (lead < 0) {
+        lead = RP_LeadMean(&s_lead, s_server.frameMsec);
+    }
 
     if (lead < 0) {
         // until our commands have been acked a few times: the snapshot round trip,
@@ -459,21 +529,39 @@ static qboolean CG_RP_Active(void)
 
 // a box move that slides along what it hits, as PM_SlideMove does (up to three
 // surfaces); the share of the move made, -1 when it starts stuck
+//
+// Added, with cg_remotePredictionPlace. bg_pmove moves a player
+// as a capsule (every one of its traces asks for the cylinder); a box of the
+// same size stands a unit and more higher on any slope and is in the floor
+// where the server has the player, so on a ramp the move started stuck or
+// touching. And three things PM_SlideMove does that this slide did not: a
+// plane too steep to walk on is a wall (the slide doesn't climb it); the move
+// is clipped a hair off the plane (OVERCLIP); a plane met again is left by a
+// nudge. Without the last two a move that starts touching a plane and runs
+// along it got all the way or nowhere, by the trace's rounding, from one
+// millisecond of the target time to the next. Four surfaces, as PM_SlideMove.
 static float CG_RP_Slide(rpEnt_t *e, const vec3_t from, const vec3_t move, int number, vec3_t out)
 {
-    trace_t tr;
-    vec3_t  start, left, end;
-    float   made = 0, total = VectorLength(move);
+    trace_t   tr;
+    vec3_t    start, left, end, last;
+    float     made = 0, total = VectorLength(move);
+    int       haveLast = 0;
+    const int bumps    = s_place ? 4 : 3;
 
     VectorCopy(from, start);
     VectorCopy(move, left);
     VectorCopy(from, out);
-    for (int bump = 0; bump < 3; bump++) {
+    for (int bump = 0; bump < bumps; bump++) {
         float into;
 
         VectorAdd(start, left, end);
-        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Slide");
+        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, s_place ? qtrue : qfalse, qfalse, "CG_RP_Slide");
         if (tr.startsolid || tr.allsolid) {
+            if (s_place && bump) {
+                // (the share, as everywhere else: this returned the distance, so a
+                // slide that ended in a crease of the terrain counted as not blocked)
+                break;
+            }
             return bump ? made : -1;
         }
         VectorCopy(tr.endpos, out);
@@ -483,12 +571,44 @@ static float CG_RP_Slide(rpEnt_t *e, const vec3_t from, const vec3_t move, int n
         }
         VectorCopy(tr.endpos, start);
         VectorScale(left, 1.0f - tr.fraction, left);
+        if (s_place) {
+            if (tr.plane.normal[2] < RP_WALK_NORMAL && tr.plane.normal[2] > 0 && DotProduct(tr.plane.normal, left) <= 0) {
+                tr.plane.normal[2] = 0;
+                VectorNormalize(tr.plane.normal);
+            }
+            if (haveLast && DotProduct(tr.plane.normal, last) > 0.99f) {
+                VectorMA(left, RP_NUDGE, tr.plane.normal, left);
+                continue;
+            }
+            VectorCopy(tr.plane.normal, last);
+            haveLast = 1;
+        }
         into = DotProduct(left, tr.plane.normal);
         if (into < 0) {
+            if (s_place) {
+                into *= RP_OVERCLIP;
+            }
             VectorMA(left, -into, tr.plane.normal, left);
         }
     }
     return total > 0 ? made / total : 1;
+}
+
+// Added (cg_remotePredictionPlace): down from there to the floor, at most a step
+// under floorZ. A slide can end touching what it slid along, and a trace from
+// there starts in it: then from a unit higher, as PM_CorrectAllSolid looks around
+static void CG_RP_Settle(rpEnt_t *e, const vec3_t from, float floorZ, int number, trace_t *tr)
+{
+    vec3_t start, end;
+
+    VectorCopy(from, start);
+    VectorCopy(from, end);
+    end[2] = floorZ - RP_STEPSIZE - 2;
+    CG_Trace(tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qtrue, qfalse, "CG_RP_Settle");
+    if (tr->startsolid || tr->allsolid) {
+        start[2] += 1;
+        CG_Trace(tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qtrue, qfalse, "CG_RP_Settle");
+    }
 }
 
 // one piece of a walk on the ground, as PM_StepSlideMove: slide a unit above
@@ -496,11 +616,23 @@ static float CG_RP_Slide(rpEnt_t *e, const vec3_t from, const vec3_t move, int n
 // most a step below. 1: on the floor; 0: the floor dropped away there, the
 // height is kept; -1: stuck, or the floor there too steep to walk on (a
 // player is stopped at its foot), pos unchanged
+//
+// Added, with cg_remotePredictionPlace. -1 ended the walk: all
+// of the move past the piece before was dropped, and which piece met such a
+// spot changed with the move's length, so the player was drawn at a half or a
+// third of the move in one millisecond and at all of it in the next. Now, as
+// PM_StepSlideMove: the step up counts only if it lands on ground that can be
+// walked on, else the slide without it stands (a steep bank stops the player
+// at its foot, where that slide ends); and a piece that ends on steep ground
+// (the foot of a leaning brush the lifted slide overhangs, a steep way down)
+// is kept, at the height it had or the lower one found, and the walk goes on.
+// -1 only when the piece starts stuck.
 static int CG_RP_WalkPiece(rpEnt_t *e, vec3_t pos, const vec3_t move, int number)
 {
     trace_t tr;
     vec3_t  start, end, a, b;
     float   fa;
+    int     settled = 0;
 
     VectorCopy(pos, start);
     start[2] += 1;
@@ -511,12 +643,40 @@ static int CG_RP_WalkPiece(rpEnt_t *e, vec3_t pos, const vec3_t move, int number
     if (fa < 0.999f) {
         start[2] += RP_STEPSIZE;
         if (CG_RP_Slide(e, start, move, number, b) > fa) {
-            VectorCopy(b, a);
+            if (s_place) {
+                CG_RP_Settle(e, b, pos[2], number, &tr);
+                if (!tr.startsolid && !tr.allsolid && (tr.fraction == 1.0f || tr.plane.normal[2] >= RP_WALK_NORMAL)) {
+                    VectorCopy(b, a);
+                    settled = 1;
+                }
+            } else {
+                VectorCopy(b, a);
+            }
         }
     }
-    VectorCopy(a, end);
-    end[2] = pos[2] - RP_STEPSIZE - 2;
-    CG_Trace(&tr, a, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_WalkPiece");
+    if (s_place) {
+        if (!settled) {
+            CG_RP_Settle(e, a, pos[2], number, &tr);
+        }
+    } else {
+        VectorCopy(a, end);
+        end[2] = pos[2] - RP_STEPSIZE - 2;
+        CG_Trace(&tr, a, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_WalkPiece");
+    }
+    if (s_place) {
+        pos[0] = a[0];
+        pos[1] = a[1];
+        if (tr.startsolid || tr.allsolid) {
+            return 1; // the slide got here: the height is kept
+        }
+        if (tr.fraction == 1.0f) {
+            return 0;
+        }
+        if (tr.plane.normal[2] >= RP_WALK_NORMAL || tr.endpos[2] < pos[2]) {
+            pos[2] = tr.endpos[2];
+        }
+        return 1;
+    }
     if (tr.startsolid || tr.allsolid || (tr.fraction < 1.0f && tr.plane.normal[2] < RP_WALK_NORMAL)) {
         return -1;
     }
@@ -542,6 +702,23 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
     VectorCopy(r->obs.origin, start);
     start[2] += 1;
     VectorSet(move, d[0], d[1], 0);
+    if (s_place && r->air) {
+        // Added (cg_remotePredictionPlace): in the air, first straight to where
+        // the coast ends. Sideways at the starting height and then down, as
+        // below, a falling player's head met an overhang they pass under
+        const float g  = cg.snap->ps.gravity > 0 ? (float)cg.snap->ps.gravity : 800.0f;
+        const float t  = (r->jumpIn ? Q_max(0.0f, horizon - (float)r->jumpIn) : horizon) * 0.001f;
+        const float vz = r->obs.velocity[2] + (r->jumpIn ? sqrtf(2.0f * g * RP_JUMP_HEIGHT) : 0.0f);
+
+        VectorAdd(start, move, end);
+        end[2] = r->obs.origin[2] + vz * t - 0.5f * g * t * t;
+        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qtrue, qfalse, "CG_RP_Place");
+        if (!tr.startsolid && !tr.allsolid && tr.fraction == 1.0f) {
+            VectorCopy(end, out);
+            *floorAhead = out[2];
+            return;
+        }
+    }
     f = CG_RP_Slide(e, start, move, number, out);
     if (f < 0) {
         // the box already touches something here: don't second-guess the prediction
@@ -556,14 +733,33 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
 
     if (r->air) {
         // a coast under gravity
-        const float t = horizon * 0.001f;
-        const float g = cg.snap->ps.gravity > 0 ? (float)cg.snap->ps.gravity : 800.0f;
+        const float g  = cg.snap->ps.gravity > 0 ? (float)cg.snap->ps.gravity : 800.0f;
+        float       t  = horizon * 0.001f;
+        float       vz = r->obs.velocity[2];
 
+        // Changed: a takeoff animation tells of the jump before it has its
+        // speed (remote_predict.h, RP_JUMP_DELAY): the player stays down until
+        // then and goes up as the jump will. Before, they were drawn on the
+        // ground until the next snapshot, up to 40 units under the server's.
+        if (r->jumpIn) {
+            t  = Q_max(0.0f, horizon - (float)r->jumpIn) * 0.001f;
+            vz += sqrtf(2.0f * g * RP_JUMP_HEIGHT); // Player::Jump adds it
+        }
         VectorCopy(out, start);
         VectorCopy(out, end);
-        end[2] = r->obs.origin[2] + r->obs.velocity[2] * t - 0.5f * g * t * t;
-        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
-        out[2]      = (tr.startsolid || tr.allsolid) ? r->obs.origin[2] : tr.endpos[2];
+        end[2] = r->obs.origin[2] + vz * t - 0.5f * g * t * t;
+        CG_Trace(&tr, start, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, s_place ? qtrue : qfalse, qfalse, "CG_RP_Place");
+        if (tr.startsolid || tr.allsolid) {
+            // Changed: the box can't be traced from here. On sloping terrain
+            // it counts as in the ground for the first frames of a jump, and
+            // the player was drawn at the server height all the way up, 20
+            // units and more under the jump (mohdm2's open ground). On the way
+            // up nothing but a ceiling is in the way: the jump's height. On
+            // the way down the server height, as before.
+            out[2] = Q_max(end[2], r->obs.origin[2]);
+        } else {
+            out[2] = tr.endpos[2];
+        }
         *floorAhead = out[2];
         return;
     }
@@ -580,7 +776,7 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
         // not blocked: level ground the quick way, the floor right at the server height
         VectorCopy(out, end);
         end[2] = r->obs.origin[2] - RP_STEPSIZE - 2;
-        CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
+        CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, s_place ? qtrue : qfalse, qfalse, "CG_RP_Place");
         if (!tr.startsolid && !tr.allsolid && tr.fraction < 1.0f && fabsf(tr.endpos[2] - r->obs.origin[2]) < 0.25f) {
             out[2] = tr.endpos[2];
             goto ahead;
@@ -590,6 +786,7 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
         const float dist   = sqrtf(d[0] * d[0] + d[1] * d[1]);
         int         n      = (int)ceilf(dist / RP_FLOORSTEP);
         int         onFloor = 1, res = 1;
+        float       left    = dist;
         vec3_t      pos, piece;
 
         if (n < 1) {
@@ -600,6 +797,17 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
         VectorCopy(r->obs.origin, pos);
         VectorSet(piece, d[0] / n, d[1] / n, 0);
         for (int i = 0; i < n; i++) {
+            if (s_place) {
+                // Added (cg_remotePredictionPlace): pieces of RP_FLOORSTEP and the
+                // rest last, not n equal ones. A longer move then adds to the last
+                // piece and leaves the ones before as they were; with equal pieces
+                // every one of them changed, and near a wall the place jumped each
+                // time the move passed a multiple of RP_FLOORSTEP
+                const float len = (i == n - 1 || left < RP_FLOORSTEP) ? left : (float)RP_FLOORSTEP;
+
+                VectorSet(piece, dist > 0 ? d[0] / dist * len : 0, dist > 0 ? d[1] / dist * len : 0, 0);
+                left -= len;
+            }
             if (onFloor) {
                 res = CG_RP_WalkPiece(e, pos, piece, number);
             } else {
@@ -624,7 +832,7 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
             // stuck from the start: as before, the slide's spot and the floor under it
             VectorCopy(out, end);
             end[2] = r->obs.origin[2] - RP_STEPSIZE - 2;
-            CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, qfalse, qfalse, "CG_RP_Place");
+            CG_Trace(&tr, out, e->mins, e->maxs, end, number, MASK_PLAYERSOLID, s_place ? qtrue : qfalse, qfalse, "CG_RP_Place");
             out[2]      = (tr.startsolid || tr.allsolid || tr.fraction == 1.0f) ? r->obs.origin[2] : tr.endpos[2];
             *floorAhead = out[2];
             return;
@@ -638,9 +846,13 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
 
 ahead:
     // the floor RP_EASE_MSEC further on: the drawn height eases toward it,
-    // which takes about that long, so it doesn't trail
+    // which takes about that long, so it doesn't trail. Changed: not for a
+    // player who doesn't move, for whom it is the floor here, just found (two
+    // box traces a frame saved for each player standing still). Not the
+    // server's position with no trace at all: netorigin comes in quarter
+    // units, and the trace finds the height they stand at
     *floorAhead = out[2];
-    if (horizon > 1.0f) {
+    if (horizon > 1.0f && (d[0] != 0.0f || d[1] != 0.0f)) {
         vec3_t pos, piece;
 
         VectorCopy(out, pos);
@@ -655,11 +867,11 @@ ahead:
 // time (cg.time + lead) is nearest, if nearer than before
 static void CG_RP_RecordDrawn(rpEnt_t *e, const vec3_t pos, const rpRecord_t *r, float lead)
 {
-    const int   fm     = s_server.frameMsec > 0 ? s_server.frameMsec : 50;
-    const float target = (float)cg.time + lead;
-    const int   phase  = ((s_latestTime % fm) + fm) % fm; // server frames needn't start at 0
-    const int   frame  = (int)floorf((target - (float)phase) / (float)fm + 0.5f) * fm + phase;
-    const float dist   = fabsf(target - (float)frame);
+    const int    fm     = s_server.frameMsec > 0 ? s_server.frameMsec : 50;
+    const double target = (double)cg.time + lead; // (CG_RP_UpdateEntity says why double)
+    const int    phase  = ((s_latestTime % fm) + fm) % fm; // server frames needn't start at 0
+    const int    frame  = (int)floor((target - phase) / fm + 0.5) * fm + phase;
+    const float  dist   = (float)fabs(target - frame);
     rpDrawn_t  *d      = &e->drawn[e->drawnHead];
 
     if (e->drawnCount && d->serverTime == frame) {
@@ -697,13 +909,19 @@ void CG_RP_UpdateEntity(centity_t *cent)
     }
     e = &s_ents[es->number];
     r = RP_Newest(&e->rp);
+    // Changed: the target time in double. cg.time is the server's clock, which
+    // runs from the server's start, not the map's: cg.time + s_frameLead was a
+    // float, which past 2^24 ms (4.7 hours up) holds no millisecond, and the
+    // players were drawn at times rounded to 2 ms, then 8 a day up, 16 at three
     if (!s_frameActive || !e->usable || !r || e->lastServerTime < s_latestTime || s_frameLead < 0
-        || !RP_Predict(&e->rp, &s_server, cg.time + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
+        || !RP_Predict(&e->rp, &s_server, (double)cg.time + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
         e->shownValid = 0;
         return;
     }
 
     CG_RP_Place(e, r, d, horizon, es->number, pos, &floorAhead);
+    e->frameTime    = cg.time;
+    e->frameHorizon = horizon;
 
     // Changed: on the ground, ease the height onto a new step rather than
     // jumping a step in one frame (stock draws a smooth ramp between
@@ -744,6 +962,319 @@ void CG_RP_UpdateEntity(centity_t *cent)
     }
 }
 
+/*
+ * Added: the pose for the time the position is drawn for. The server judges a
+ * shot on the bones as it has them on that frame, and stock draws the pose of
+ * cg.time, a lead behind the drawn position: a head that leans out, ducks or
+ * comes up was drawn where it had been. Each part runs on from the newest
+ * snapshot by the server's own rule (remote_predict.cpp):
+ *  - the lean, by bg_pmove's lean with the key it shows held or let go;
+ *  - a crossblend (crouching, standing up, starting to run) at the speed the
+ *    last server frame moved it;
+ *  - how far into each animation, at the server's clock.
+ *
+ * Not while the legs change direction (RP_LegsTurning: two runs or walks of
+ * different directions crossblending): then the legs' two slots stay as stock
+ * has them, at cg.time. A change of direction can't be seen for about the lead
+ * after the key, so until it is, and while the drawn position then catches up,
+ * the player is drawn on the side they came from. In the run animations the
+ * head sits a few units to one side, away from the way the legs run: legs a
+ * lead old put the head nearer the side the player has really gone to, and
+ * legs posed for the position's time take that away again. Starting and
+ * stopping (an idle with a run) is not a change of direction: there the
+ * predicted legs are the better ones.
+ *
+ * Nor while the next change of direction is due and could not be seen yet
+ * (RP_RhythmDue): a player who ran one way for 300 ms and then switched is
+ * dodging, and is taken to switch again after as long. From the moment that
+ * hold is up until a switch made then would have shown in a snapshot (the time
+ * the pose is drawn ahead, and a server frame), a run alone keeps stock's legs
+ * too; a player who holds on past that gets the predicted legs back.
+ *
+ * What a new snapshot changes fades in over RP_POSE_FADE_MSEC: the weights,
+ * the lean, the legs' time when they go to stock's time or come back from it,
+ * and an animation the server replaced in its slot, which goes out in a spare
+ * slot while the new one comes in (without that, a crossblend the server cut
+ * short stepped the head in one frame).
+ * Only the copy that is drawn is posed: the animations' sounds and effects
+ * keep stock's timing. The caller must force the pose (cgi.ForceUpdatePose):
+ * the footstep checks may have posed the skeleton for this frame from stock's.
+ * What else reads the drawn skeleton (the shadow's feet, the eye tag, the
+ * team icon) comes after. qfalse: draw model as it is.
+ */
+qboolean CG_RP_PoseModel(centity_t *cent, const refEntity_t *model, refEntity_t *posed)
+{
+    const entityState_t *es = &cent->currentState;
+    const rpPose_t      *n, *p;
+    rpEnt_t             *e;
+    rpAnim_t             legs[2];
+    float                v[RPV_COUNT], times[RP_POSE_SLOTS], ahead, horizon, f, lean, leanNow;
+    int                  anim[RP_POSE_SLOTS], numAnims, turning, leaning;
+
+    if (es->number < 0 || es->number >= RP_MAX_ENTS || !model->tiki) {
+        return qfalse;
+    }
+    e = &s_ents[es->number];
+    if (!cg_remotePredictionPose->integer || e->frameTime != cg.time || !e->shownValid || !e->poseCount
+        || e->pose[0].serverTime != e->lastServerTime) {
+        e->poseValid = 0;
+        return qfalse;
+    }
+    n = &e->pose[0];
+    p = e->poseCount > 1 && n->serverTime - e->pose[1].serverTime == s_server.frameMsec ? &e->pose[1] : NULL;
+    // The server poses a player once a frame, before their animations move on
+    // in it (G_UpdatePoseInternal keeps the first pose of a frame), so a shot
+    // meets the pose the snapshot a frame earlier had: the pose's target is a
+    // server frame before the position's.
+    // (the times' difference first: each one is past what a float holds to the
+    // millisecond on a server up for hours, CG_RP_UpdateEntity)
+    ahead = Com_Clamp(
+        0, RP_PATH_STEP * RP_PATH_STEPS, (float)(cg.time - n->serverTime - s_server.frameMsec) + s_frameLead
+    );
+    horizon  = Q_max(0.0f, e->frameHorizon - (float)s_server.frameMsec);
+    numAnims = cgi.TIKI_NumAnims(model->tiki);
+    CG_RP_Anim(es->modelindex, n->slot[0].index, &legs[0]);
+    CG_RP_Anim(es->modelindex, n->slot[1].index, &legs[1]);
+    turning = RP_LegsTurning(&legs[0], n->slot[0].weight, &legs[1], n->slot[1].weight);
+    if (!turning && RP_LegsAlone(&legs[0], n->slot[0].weight, &legs[1], n->slot[1].weight)) {
+        // legs that are at stock's time stay there when the hold is up within a
+        // server frame: no going to the predicted time and back for less than one
+        const float held = ahead + (float)(n->serverTime - e->rhythm.since)
+                         + (e->poseValid && e->poseTurning ? (float)s_server.frameMsec : 0.0f);
+
+        turning = RP_RhythmDue(&e->rhythm, held, ahead, s_server.frameMsec);
+    }
+
+    // the animations: the two crossblending pairs, the torso's share, and their times
+    for (int pair = 0; pair < RP_POSE_SLOTS; pair += 2) {
+        if (!pair && turning) {
+            v[0] = model->frameInfo[0].weight;
+            v[1] = model->frameInfo[1].weight;
+        } else if (p) {
+            RP_PredictBlend(&p->slot[pair], &n->slot[pair], s_server.frameMsec, ahead, &v[pair]);
+        } else {
+            v[pair]     = n->slot[pair].weight;
+            v[pair + 1] = n->slot[pair + 1].weight;
+        }
+    }
+    v[RPV_ACTION] = n->actionWeight;
+    if (p) {
+        v[RPV_ACTION] = Com_Clamp(
+            0, 1, n->actionWeight + (n->actionWeight - p->actionWeight) * ahead / s_server.frameMsec
+        );
+    }
+    for (int i = 0; i < RP_POSE_SLOTS; i++) {
+        const int index = n->slot[i].index;
+
+        if ((i >= 2 || !turning) && n->slot[i].weight > 0 && index >= 0 && index < numAnims) {
+            anim[i]  = index;
+            times[i] = RP_PredictAnimTime(
+                p ? &p->slot[i] : NULL, &n->slot[i], s_server.frameMsec, ahead, cgi.Anim_Time(model->tiki, index),
+                cgi.Anim_FlagsSkel(model->tiki, index) & RP_SKEL_LOOP
+            );
+        } else {
+            // the legs changing direction, or what the newest snapshot no longer
+            // has and is fading out of: stock's animation and time
+            anim[i]  = model->frameInfo[i].index >= 0 && model->frameInfo[i].index < numAnims
+                         ? model->frameInfo[i].index
+                         : -1;
+            times[i] = model->frameInfo[i].time;
+        }
+    }
+
+    // the lean, in the player's command time as the position is
+    leanNow = n->roll[RP_PELVIS_BONE] / RP_LEAN_PELVIS;
+    lean    = leanNow;
+    leaning = fabsf(leanNow) > 0.01f || (p && fabsf(p->roll[RP_PELVIS_BONE]) > 0.01f);
+    if (p && leaning) {
+        // bg_pmove's lean, with the settings CG_PredictPlayerState gives our own
+        const float prev = p->roll[RP_PELVIS_BONE] / RP_LEAN_PELVIS;
+
+        if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
+            lean = RP_PredictLean(prev, leanNow, horizon, 45.0f, 6.0f, 2.0f, 8.5f);
+        } else if (cgs.gametype != GT_SINGLE_PLAYER) {
+            lean = RP_PredictLean(prev, leanNow, horizon, 40.0f, 10.0f, 4.0f, 15.0f);
+        }
+    }
+    v[RPV_LEAN] = lean;
+    if (fabsf(leanNow) > 1.0f) {
+        // how the lean is shared among the bone controllers (PmoveAdjustAngleSettings)
+        for (int i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+            e->leanRoll[i] = n->roll[i] / leanNow;
+        }
+    }
+
+    // a new snapshot moves the pose, and so do legs that go to stock's time or
+    // come back between two snapshots (a hold that is up): fade the change in
+    if (e->poseValid) {
+        const int moved = e->poseFrom != n->serverTime || turning != e->poseTurning;
+
+        for (int i = 0; i < RP_POSE_SLOTS; i++) {
+            if (moved) {
+                e->poseOffset[i] = e->poseShown[i] - v[i];
+            }
+            // Another animation in the slot: the one drawn goes out in a spare
+            // slot and this one comes in from nothing. Not only on a new
+            // snapshot: a slot that follows stock (the legs at stock's time)
+            // gets another animation when stock's own snapshot moves on, in
+            // any frame. Stock steps there, and with the old animation's fade
+            // left on the new one the drawn head stepped further.
+            if (RP_SlotReplaced(e->poseAnim[i], e->poseShown[i], anim[i])) {
+                rpSlot_t *g = &e->ghost[i / 2];
+
+                if (e->poseShown[i] > g->weight) {
+                    g->index  = e->poseAnim[i];
+                    g->time   = e->poseTime[i];
+                    g->weight = Q_min(1.0f, e->poseShown[i]);
+                }
+                e->poseOffset[i] = -v[i];
+            }
+        }
+        for (int i = RP_POSE_SLOTS; moved && i < RPV_COUNT; i++) {
+            e->poseOffset[i] = e->poseShown[i] - v[i];
+        }
+        if (turning != e->poseTurning) {
+            // the legs go to stock's time or come back from it
+            for (int i = 0; i < 2; i++) {
+                e->timeOffset[i] = 0;
+                if (anim[i] >= 0 && anim[i] == e->poseAnim[i]) {
+                    e->timeOffset[i] = RP_AnimTimeGap(
+                        e->poseTime[i], times[i], cgi.Anim_Time(model->tiki, anim[i]),
+                        cgi.Anim_FlagsSkel(model->tiki, anim[i]) & RP_SKEL_LOOP
+                    );
+                }
+            }
+        }
+    } else {
+        memset(e->poseOffset, 0, sizeof(e->poseOffset));
+        memset(e->timeOffset, 0, sizeof(e->timeOffset));
+        memset(e->ghost, 0, sizeof(e->ghost));
+    }
+    f = expf(-cg.frametime / RP_POSE_FADE_MSEC);
+    for (int i = 0; i < RPV_COUNT; i++) {
+        e->poseOffset[i] *= f;
+        v[i] += e->poseOffset[i];
+        e->poseShown[i] = v[i];
+    }
+    e->poseValid   = 1;
+    e->poseFrom    = n->serverTime;
+    e->poseTurning = turning;
+
+    *posed = *model;
+    for (int i = 0; i < RP_POSE_SLOTS; i++) {
+        const float w = Com_Clamp(0, 1, v[i]);
+
+        if (anim[i] != e->poseAnim[i]) {
+            e->timeOffset[i] = 0;
+        }
+        e->timeOffset[i] *= f;
+        if (w > 0 && anim[i] >= 0) {
+            if (e->timeOffset[i] != 0) {
+                const float length = cgi.Anim_Time(model->tiki, anim[i]);
+
+                times[i] += e->timeOffset[i];
+                if (length > 0 && (cgi.Anim_FlagsSkel(model->tiki, anim[i]) & RP_SKEL_LOOP)) {
+                    times[i] = fmodf(times[i], length);
+                    if (times[i] < 0) {
+                        times[i] += length;
+                    }
+                } else {
+                    times[i] = Com_Clamp(0, Q_max(0.0f, length), times[i]);
+                }
+            }
+            posed->frameInfo[i].index  = anim[i];
+            posed->frameInfo[i].time   = times[i];
+            posed->frameInfo[i].weight = w;
+            e->poseAnim[i]             = anim[i];
+            e->poseTime[i]             = times[i];
+        } else {
+            posed->frameInfo[i].index  = -1;
+            posed->frameInfo[i].weight = 0;
+            e->poseAnim[i]             = -1;
+        }
+    }
+    for (int i = 0; i < RP_POSE_SLOTS / 2; i++) {
+        rpSlot_t *g = &e->ghost[i];
+
+        g->weight *= f;
+        if (g->weight < 0.01f || g->index < 0 || g->index >= numAnims) {
+            g->weight = 0;
+            continue;
+        }
+        // a slot of the copy that nothing uses
+        for (int s = RP_POSE_SLOTS; s < MAX_FRAMEINFOS; s++) {
+            if (!(posed->frameInfo[s].weight > 0)) {
+                posed->frameInfo[s].index  = g->index;
+                posed->frameInfo[s].time   = g->time;
+                posed->frameInfo[s].weight = g->weight;
+                break;
+            }
+        }
+    }
+    posed->actionWeight = Com_Clamp(0, 1, v[RPV_ACTION]);
+
+    // the lean is the roll of the bone controllers, all in proportion: the rest
+    // of their angles stay stock's (the view's pitch)
+    if (leaning || fabsf(v[RPV_LEAN]) > 0.01f) {
+        for (int i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+            vec3_t angles;
+
+            if (es->bone_tag[i] < 0) {
+                continue;
+            }
+            if (cent->interpolate && cent->nextState.bone_tag[i] == es->bone_tag[i]) {
+                angles[PITCH] = LerpAngle(
+                    es->bone_angles[i][PITCH], cent->nextState.bone_angles[i][PITCH], cg.frameInterpolation
+                );
+                angles[YAW] = LerpAngle(
+                    es->bone_angles[i][YAW], cent->nextState.bone_angles[i][YAW], cg.frameInterpolation
+                );
+            } else {
+                angles[PITCH] = es->bone_angles[i][PITCH];
+                angles[YAW]   = es->bone_angles[i][YAW];
+            }
+            angles[ROLL] = e->leanRoll[i] * v[RPV_LEAN];
+            EulerToQuat(angles, e->boneQuat[i]);
+        }
+        posed->bone_quat = e->boneQuat;
+    }
+    return qtrue;
+}
+
+// The shooter's lead from our own commands: a click read in this frame was made
+// looking at the picture of the frame before, and goes out in the first command
+// of this frame or, if it makes none, the next one (the sub-grid's, sooner).
+static void CG_RP_ClickFrame(void)
+{
+    const int cur = cgi.GetCurrentCmdNumber();
+    usercmd_t cmd;
+    rpClick_t c;
+
+    if (s_clickLead.lastCmd >= 0 && cur >= s_clickLead.lastCmd && cg.time > s_clickLead.lastPicture
+        && cg.time - s_clickLead.lastPicture <= 100 && cgi.GetUserCmd(s_clickLead.lastCmd, &cmd)) {
+        const int fps      = cl_movefps->integer;
+        const int interval = fps > 0 ? 1000 / (int)Com_Clamp(85, 125, fps) : 0;
+
+        c.picture = s_clickLead.lastPicture;
+        c.msec    = cg.time - s_clickLead.lastPicture;
+        c.early   = 0;
+        c.stamp   = 0;
+        if (cur != s_clickLead.lastCmd) {
+            if (cgi.GetUserCmd(s_clickLead.lastCmd + 1, &cmd)) {
+                c.stamp = cmd.serverTime;
+            }
+        } else if (interval) {
+            c.stamp = cmd.serverTime + interval;
+            if (cl_movesubgrid->integer > 0 && c.picture - cmd.serverTime < interval / 2) {
+                c.early = interval - interval / 2;
+            }
+        }
+        RP_ClickPush(&s_clickLead, &c);
+    }
+    s_clickLead.lastCmd     = cur;
+    s_clickLead.lastPicture = cg.time;
+}
+
 void CG_RP_BeginFrame(void)
 {
     int latest, n;
@@ -775,12 +1306,15 @@ void CG_RP_BeginFrame(void)
             // the histories and our lead are from before the gap
             memset(s_ents, 0, sizeof(s_ents));
             RP_LeadReset(&s_lead);
+            RP_ClickReset(&s_clickLead);
             s_readGap = qfalse;
         }
         CG_RP_Ingest(&s_snap);
     }
     s_lastSnapNum = latest;
 
+    CG_RP_ClickFrame();
+    s_place       = cg_remotePredictionPlace->integer != 0;
     s_frameActive = CG_RP_Active();
     s_frameLead   = s_frameActive ? CG_RP_Lead() : -1;
 }

@@ -140,6 +140,9 @@ A new map, or a new backend (vid_restart): nothing is in the skin data
 void R_ClearSkinData( void ) {
 	int i;
 
+	// r_smp: the render thread done with the tables, this one and the skeletal
+	// meshes' (a loading screen's frame can still be running at the map load)
+	R_FrontEndSync();
 	if ( skinTable ) {
 		for ( i = 0; i < skinTableSize; i++ ) {
 			if ( skinTable[i].thresholds ) {
@@ -310,17 +313,24 @@ R_SkinTiki
 
 Adds the surfaces of every mesh of a TIKI to the skin data, and the bone
 remap tables of its meshes after the first (TIKI_GetLocalChannel of each
-bone's channel, as RB_SkelMesh does for them). The entry says whether all
-of it is there and how many morph weights its vertexes read
+bone's channel, as RB_SkelMesh does for them). Its SKIN_TIKI entry says
+whether all of it is there and how many morph weights its vertexes read
 ===============
 */
-static const skinEntry_t *R_SkinTiki( dtiki_t *tiki ) {
-	const skinEntry_t *entry = R_SkinFind( tiki, SKIN_TIKI );
+static void R_SkinTiki( dtiki_t *tiki ) {
 	int numMorphTargets = 0, mesh, i;
 
-	if ( entry ) {
-		return entry;
+	if ( R_SkinFind( tiki, SKIN_TIKI ) ) {
+		return;
 	}
+
+	// the main thread's, with the render thread idle (r_smp): the thread finds
+	// entries in the table as it draws (RB_SkinBatchAllowed, RB_SkinSurface),
+	// and an insert can grow it, freeing the one it reads. The back end only
+	// finds: the table is added to at a model's registration
+	// (R_SkinRegisterModel)
+	assert( !R_OnRenderThread() );
+	R_FrontEndSync();
 
 	for ( mesh = 0; mesh < tiki->numMeshes; mesh++ ) {
 		skelHeaderGame_t *skelmodel = ri.TIKI_GetSkel( tiki->mesh[mesh] );
@@ -366,7 +376,7 @@ static const skinEntry_t *R_SkinTiki( dtiki_t *tiki ) {
 		}
 	}
 
-	return R_SkinInsert( tiki, SKIN_TIKI, mesh == tiki->numMeshes, numMorphTargets );
+	R_SkinInsert( tiki, SKIN_TIKI, mesh == tiki->numMeshes, numMorphTargets );
 }
 
 /*
@@ -445,14 +455,26 @@ int R_SkinPasses( const shader_t *shader ) {
 
 /*
 ===============
+R_SkinEnabled
+
+Whether skeletal models are skinned on the GPU (RB_SkinBatchAllowed), so
+their TIKIs are added to the skin data
+===============
+*/
+static qboolean R_SkinEnabled( void ) {
+	return r_gpuSkinning->integer && vk_skin_available() && !lod_tool->integer ? qtrue : qfalse;
+}
+
+/*
+===============
 R_SkinRegisterModel
 
 A model registered (R_RegisterModelInternal: cgame registers the models of
 the configstrings, the players' and their weapons, as server models): a TIKI
 one of whose surfaces has a shader that can be skinned on the GPU
 (R_SkinPasses: the batches RB_SkinBatchAllowed can take) gets its skin data
-now instead of at its first draw, which made that frame 0.6 ms longer for a
-player model.
+now, on the main thread: the back end only finds skin data, and draws a TIKI
+without on the CPU (a model shown before a map is loaded).
 Only once the map is loaded: its load clears the skin data
 (R_ClearSkinData), and R_SkinRegisteredModels adds those registered before
 ===============
@@ -461,8 +483,7 @@ void R_SkinRegisterModel( const model_t *mod ) {
 	dtiki_t *tiki;
 	int i, j;
 
-	if ( !mod || mod->type != MOD_TIKI || !mod->d.tiki || !tr.world || !r_gpuSkinning->integer
-		|| !vk_skin_available() || lod_tool->integer ) {
+	if ( !mod || mod->type != MOD_TIKI || !mod->d.tiki || !tr.world || !R_SkinEnabled() ) {
 		return;
 	}
 
@@ -499,6 +520,25 @@ void R_SkinRegisteredModels( void ) {
 	for ( i = 1; i < tr.numModels; i++ ) {
 		R_SkinRegisterModel( &tr.models[i] );
 	}
+}
+
+/*
+===============
+R_SkinBeginFrame
+
+GPU skinning turned on during a map (r_gpuSkinning, lod_tool off): the
+registered models' skin data now (R_SkinRegisteredModels), as at the map's
+registration, since the back end only finds it
+===============
+*/
+void R_SkinBeginFrame( void ) {
+	static qboolean enabled;
+	const qboolean now = R_SkinEnabled();
+
+	if ( now && !enabled ) {
+		R_SkinRegisteredModels();
+	}
+	enabled = now;
 }
 
 /*
@@ -623,7 +663,7 @@ static qboolean RB_SkinBatchAllowed( void ) {
 	uint32_t *data;
 	int first, passes, i;
 
-	if ( !r_gpuSkinning->integer || !vk_skin_available() || tess.numVertexes || tess.numIndexes || lod_tool->integer ) {
+	if ( !R_SkinEnabled() || tess.numVertexes || tess.numIndexes ) {
 		return qfalse;
 	}
 	if ( tess.shader == tr.shadowShader ) {
@@ -673,8 +713,10 @@ static qboolean RB_SkinBatchAllowed( void ) {
 		return qfalse;
 	}
 
-	tiki = R_SkinTiki( ent->e.tiki );
-	if ( !tiki->value[0] || ( ent->e.hasMorph && ent->numMorphs < tiki->value[1] )
+	// added on the main thread (R_SkinRegisterModel); without, skinned on
+	// the CPU
+	tiki = R_SkinFind( ent->e.tiki, SKIN_TIKI );
+	if ( !tiki || !tiki->value[0] || ( ent->e.hasMorph && ent->numMorphs < tiki->value[1] )
 		|| 3 * ent->e.tiki->num_surfaces > (int)ARRAY_LEN( tess.skinSurfs ) ) {
 		return qfalse;
 	}

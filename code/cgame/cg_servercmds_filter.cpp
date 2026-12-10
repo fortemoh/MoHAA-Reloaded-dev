@@ -211,21 +211,82 @@ static qboolean CG_IsCommandAllowed(const char *name)
 
 /*
 ====================
-RemoveEndToken
+CG_StatementToken
+
+Reads the next token of a statement into tok (as large as the statement), as
+the engine's Cmd_TokenizeString reads it: whitespace, // comments and block
+comments skipped, a quoted string one token. Returns qfalse when there is none.
 ====================
 */
-static qboolean RemoveEndToken(char *com_token)
+static qboolean CG_StatementToken(const char **text, char *tok)
 {
-    char *p;
+    const char *s   = *text;
+    size_t      len = 0;
 
-    for (p = com_token; p[0]; p++) {
-        if (*p == ';') {
-            *p = 0;
-            return qtrue;
+    while (1) {
+        while (*s && (unsigned char)*s <= ' ') {
+            s++;
         }
+        if (!*s || (s[0] == '/' && s[1] == '/')) {
+            return qfalse;
+        }
+        if (s[0] != '/' || s[1] != '*') {
+            break;
+        }
+        while (*s && (s[0] != '*' || s[1] != '/')) {
+            s++;
+        }
+        if (!*s) {
+            return qfalse;
+        }
+        s += 2;
     }
 
-    return qfalse;
+    if (*s == '"') {
+        for (s++; *s && *s != '"'; s++) {
+            tok[len++] = *s;
+        }
+        if (*s) {
+            s++;
+        }
+    } else {
+        for (; (unsigned char)*s > ' ' && *s != '"' && (s[0] != '/' || (s[1] != '/' && s[1] != '*')); s++) {
+            tok[len++] = *s;
+        }
+    }
+    tok[len] = 0;
+
+    *text = s;
+    return qtrue;
+}
+
+/*
+====================
+CG_IsWidgetCommandAllowed
+
+globalwidgetcommand <widget> <event> [args]: a widget event that gives a button
+a command to run, or links a widget to a cvar that it then writes, is checked
+as the command or the set would be
+====================
+*/
+static qboolean CG_IsWidgetCommandAllowed(const char *p)
+{
+    char tok[MAX_STRING_CHARS];
+
+    // the widget's name, then the event's
+    if (!CG_StatementToken(&p, tok) || !CG_StatementToken(&p, tok)) {
+        return qtrue;
+    }
+
+    if (!Q_stricmp(tok, "stuffcommand")) {
+        return qfalse;
+    }
+
+    if (!Q_stricmp(tok, "linkcvar")) {
+        return CG_StatementToken(&p, tok) && CG_IsSetVariableAllowed(tok, 0);
+    }
+
+    return qtrue;
 }
 
 /*
@@ -233,30 +294,77 @@ static qboolean RemoveEndToken(char *com_token)
 CG_IsStatementAllowed
 
 Returns whether or not the statement is filtered
+
+The text is split into statements exactly as the engine's Cbuf_Execute will
+split it, and each one read as Cmd_TokenizeString will read it, so what is
+checked is what runs: a statement ends at a ';' outside quotes and comments,
+at a line break outside a block comment, and right after a block comment's
+closing '*' (its '/' dropped). A text that ends inside a block comment is
+refused, as the comment would run on into the commands queued after it. (A
+server command is at most MAX_STRING_CHARS long, so the engine never cuts a
+statement at its line limit.) The unit test test_stufftext_filter
+(code/cgame/tests) checks this against the engine's own cmd.c: change both
+together.
 ====================
 */
 qboolean CG_IsStatementAllowed(char *cmd)
 {
-    char    *parsed;
-    char     com_token[256];
-    qboolean bNextStatement = qfalse;
+    const char *text = cmd;
+    const char *p;
+    char        line[MAX_STRING_CHARS];
+    char        name[MAX_STRING_CHARS];
+    char        var[MAX_STRING_CHARS];
+    size_t      i;
+    int         quotes;
+    qboolean    inSlashComment;
+    qboolean    inStarComment;
 
-    parsed = cmd;
+    while (*text) {
+        // the statement's end, as Cbuf_Execute finds it
+        quotes         = 0;
+        inSlashComment = qfalse;
+        inStarComment  = qfalse;
+        for (i = 0; text[i]; i++) {
+            if (text[i] == '"') {
+                quotes++;
+            }
+            if (!(quotes & 1)) {
+                if (!inStarComment && text[i] == '/' && text[i + 1] == '/') {
+                    inSlashComment = qtrue;
+                } else if (!inSlashComment && text[i] == '/' && text[i + 1] == '*') {
+                    inStarComment = qtrue;
+                } else if (inStarComment && text[i] == '*' && text[i + 1] == '/') {
+                    inStarComment = qfalse;
+                    i++;
+                    break;
+                }
+                if (!inSlashComment && !inStarComment && text[i] == ';') {
+                    break;
+                }
+            }
+            if (!inStarComment && (text[i] == '\n' || text[i] == '\r')) {
+                break;
+            }
+        }
+        if ((!text[i] && inStarComment) || i >= sizeof(line)) {
+            return qfalse;
+        }
 
-    for (Q_strncpyz(com_token, COM_ParseExt(&parsed, qtrue), sizeof(com_token)); com_token[0];
-         Q_strncpyz(com_token, COM_ParseExt(&parsed, qtrue), sizeof(com_token))) {
-        bNextStatement = RemoveEndToken(com_token);
+        memcpy(line, text, i);
+        line[i] = 0;
+        text += text[i] ? i + 1 : i;
 
-        if (com_token[0] == ';') {
+        p = line;
+        if (!CG_StatementToken(&p, name)) {
             continue;
         }
 
-        if (!Q_stricmp(com_token, "set") || !Q_stricmp(com_token, "setu") || !Q_stricmp(com_token, "seta")
-            || !Q_stricmp(com_token, "sets") || !Q_stricmp(com_token, "append")) {
+        if (!Q_stricmp(name, "set") || !Q_stricmp(name, "setu") || !Q_stricmp(name, "seta")
+            || !Q_stricmp(name, "sets") || !Q_stricmp(name, "append")) {
             char type;
 
-            if (Q_stricmp(com_token, "append")) {
-                type = com_token[3];
+            if (Q_stricmp(name, "append")) {
+                type = name[3];
             } else {
                 type = 0;
             }
@@ -264,33 +372,23 @@ qboolean CG_IsStatementAllowed(char *cmd)
             //
             // variable
             //
-            Q_strncpyz(com_token, COM_ParseExt(&parsed, qfalse), sizeof(com_token));
-            bNextStatement |= RemoveEndToken(com_token);
-            if (com_token[0] == ';') {
-                continue;
+            if (!CG_StatementToken(&p, var)) {
+                var[0] = 0;
             }
 
-            if (!CG_IsSetVariableAllowed(com_token, type)) {
+            if (!CG_IsSetVariableAllowed(var, type)) {
                 return qfalse;
             }
         } else {
             //
             // normal command
             //
-            if (!CG_IsCommandAllowed(com_token)) {
+            if (!CG_IsCommandAllowed(name)) {
                 return qfalse;
             }
-        }
 
-        if (!bNextStatement) {
-            // Skip up to the next statement
-            while (parsed && parsed[0]) {
-                char c = parsed[0];
-
-                parsed++;
-                if (c == '\n' || c == ';') {
-                    break;
-                }
+            if (!Q_stricmp(name, "globalwidgetcommand") && !CG_IsWidgetCommandAllowed(p)) {
+                return qfalse;
             }
         }
     }

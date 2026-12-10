@@ -68,7 +68,13 @@ qboolean Player::CondChance(Conditional& condition)
 
     percent_chance = atof(condition.getParm(1));
 
-    return (G_Random() < percent_chance);
+    //
+    // Fixed in OPM (SD-102)
+    //  A percentage, as the state file writes it ("30", "60"). Stock
+    //  compares it with a number from 0 to 1, which is always less, so
+    //  the first death animation a state lists always plays.
+    //
+    return (G_Random(100) < percent_chance);
 }
 
 qboolean Player::CondHealth(Conditional& condition)

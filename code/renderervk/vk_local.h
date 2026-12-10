@@ -687,6 +687,7 @@ void		VK_PresentFenceUsed( void );
 void		VK_DestroyPresentFences( void );
 const char	*VK_SwapchainPresentModeName( void );
 void		VK_GetDrawableSize( int *width, int *height );
+uint32_t	VK_GetWindowProperties( void );	// an SDL_PropertiesID
 const char	*VK_ResultString( VkResult result );
 uint64_t	VK_Microseconds( void );
 void		VK_Check( VkResult result, const char *what );

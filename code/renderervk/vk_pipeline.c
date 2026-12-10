@@ -667,7 +667,7 @@ static int				vk_numRecordedKeys;		// read at startup
 
 // what VK_BuildPipelineKey can make on this device
 static qboolean VK_KeyValid( uint64_t bits ) {
-	if ( ( bits >> 46 ) & ~( ( VK_PIPE_DEPTHCLAMP | VK_PIPE_TEMPORAL | VK_PIPE_NORMALS | VK_PIPE_MOTION | VK_PIPE_REACTIVE ) >> 46 ) ) {
+	if ( ( bits >> 46 ) & ~( ( VK_PIPE_EFFECTS | VK_PIPE_DEPTHCLAMP | VK_PIPE_TEMPORAL | VK_PIPE_NORMALS | VK_PIPE_MOTION | VK_PIPE_REACTIVE ) >> 46 ) ) {
 		return qfalse;
 	}
 	if ( ( bits & ( VK_PIPE_TEMPORAL | VK_PIPE_NORMALS | VK_PIPE_MOTION | VK_PIPE_REACTIVE ) ) && !vkt.enabled ) {

@@ -792,6 +792,18 @@ static ID_INLINE void RB_AddSurface( surfaceType_t *surface ) {
 
 /*
 ==================
+RB_WorldSpace
+
+Whether an entity's surfaces are in world space: the world's and those of
+the entities that aren't models (sprites, beams); a model's are in its own
+==================
+*/
+static qboolean RB_WorldSpace( int entityNum, qboolean bStaticModel ) {
+	return !bStaticModel && ( entityNum == ENTITYNUM_WORLD || backEnd.refdef.entities[entityNum].e.reType != RT_MODEL );
+}
+
+/*
+==================
 RB_RenderDrawSurfList
 ==================
 */
@@ -845,10 +857,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		//
 		// change the tess parameters if needed
 		// a "entityMergable" shader is a shader that can have surfaces from seperate
-		// entities merged into a single batch, like smoke and blood puff sprites
+		// entities merged into a single batch, like smoke and blood puff sprites;
+		// not models, whose transforms, lights and bones are their own
 		if (shader != oldShader || dlightMap != oldDlightMap || (oldShader->flags & 1)
-			|| ( entityNum != oldEntityNum && !shader->entityMergable )
-			|| ( bStaticModel != oldbStaticModel && !shader->entityMergable )) {
+			|| ( ( entityNum != oldEntityNum || bStaticModel != oldbStaticModel )
+				&& !( shader->entityMergable && RB_WorldSpace( entityNum, bStaticModel ) && RB_WorldSpace( oldEntityNum, oldbStaticModel ) ) )) {
 			// static models drawn from the static geometry with the same
 			// shader can share a batch (tr_staticgeom.c)
 			if (shader != oldShader || dlightMap != oldDlightMap || (oldShader->flags & 1)
@@ -945,14 +958,10 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		}
 		else if (backEnd.currentEntity->e.tiki)
 		{
-			if (shader->needsLGrid
-				|| shader->needsLSpherical && r_fastentlight->integer
-				|| !r_drawspherelights->integer)
-			{
-				backEnd.currentSphere->TessFunction = RB_CalcLightGridColor;
-				RB_Grid_SetupEntity();
-			}
-			else if (shader->needsLSpherical)
+			// lit by sphere as the scene was fixed when made, as the front end
+			// found it choosing the entity's lights (R_SphereSetupScene,
+			// R_SphereLights)
+			if (R_SphereLitSurface(&backEnd.refdef, shader, backEnd.currentEntity))
 			{
 				if (backEnd.refdef.rdflags & RDF_HUD)
 				{
@@ -981,6 +990,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 					backEnd.currentSphere->TessFunction = NULL;
 					RB_Sphere_SetupEntity();
 				}
+			}
+			else if (shader->needsLGrid || shader->needsLSpherical || !r_drawspherelights->integer)
+			{
+				backEnd.currentSphere->TessFunction = RB_CalcLightGridColor;
+				RB_Grid_SetupEntity();
 			}
 		}
 
@@ -1563,8 +1577,6 @@ const void	*RB_SwapBuffers( const void *data ) {
 	}
 
 	vk_end_frame();
-
-	VKimp_EndFrame();
 
 	backEnd.in2D = qfalse;
 

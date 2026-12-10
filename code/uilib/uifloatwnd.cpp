@@ -45,7 +45,6 @@ CLASS_DECLARATION(UIWidget, UIFloatingWindow, NULL) {
     {&W_LeftMouseDragged,                  &UIFloatingWindow::Dragged        },
     {&W_LeftMouseUp,                       &UIFloatingWindow::Released       },
     {&UIFloatingWindow::W_ClosePressed,    &UIFloatingWindow::ClosePressed   },
-    {&UIFloatingWindow::W_MinimizePressed, &UIFloatingWindow::MinimizePressed},
     {&W_SizeChanged,                       &UIFloatingWindow::SizeChanged    },
     {&W_Activated,                         &UIFloatingWindow::OnActivated    },
     {NULL,                                 NULL                              }
@@ -54,21 +53,15 @@ CLASS_DECLARATION(UIWidget, UIFloatingWindow, NULL) {
 Event UIFloatingWindow::W_ClosePressed(
     "floatingwindow_close_pressed", EV_DEFAULT, NULL, NULL, "Signal that the window was closed"
 );
-Event UIFloatingWindow::W_MinimizePressed(
-    "floatingwindow_minimize_pressed", EV_DEFAULT, NULL, NULL, "Signal that the window was minimized"
-);
 
 UIFloatingWindow::UIFloatingWindow()
 {
-    m_clickpoint  = UIPoint2D(-20.0, -20.0);
     m_isPressed   = false;
-    m_minimized   = false;
     m_canactivate = true;
-    m_clicktime   = -20000;
-    // create buttons that compose a window
-    m_closeButton    = new UIButton();
-    m_minimizeButton = new UIButton();
-    m_childspace     = new UIChildSpaceWidget();
+    // create the buttons that compose a window (Changed: the close button alone; the minimize one, and minimizing
+    // with a double-click on the title bar, removed)
+    m_closeButton = new UIButton();
+    m_childspace  = new UIChildSpaceWidget();
 }
 
 UIFloatingWindow::~UIFloatingWindow() {}
@@ -95,24 +88,7 @@ void UIFloatingWindow::FrameInitialized(bool bHasDragBar)
 
     m_closeButton->setTitle("r");
     m_closeButton->setName("closebutton");
-
-    //
-    // Initialize the minimize button
-    //
-    m_minimizeButton->InitFrame(
-        this,
-        m_frame.size.width - 36.0 * getHighResScale()[0],
-        2.0,
-        16.0 * getHighResScale()[0],
-        16.0 * getHighResScale()[1],
-        -1,
-        "marlett"
-    );
-    m_minimizeButton->setTitle("0");
-    m_minimizeButton->setName("minimizebutton");
-
     m_closeButton->Connect(this, W_Button_Pressed, UIFloatingWindow::W_ClosePressed);
-    m_minimizeButton->Connect(this, W_Button_Pressed, UIFloatingWindow::W_MinimizePressed);
     //
     // Size event
     //
@@ -147,27 +123,6 @@ void UIFloatingWindow::ClosePressed(Event *ev)
     PostEvent(EV_Remove, 0.0);
 }
 
-void UIFloatingWindow::MinimizePressed(Event *ev)
-{
-    UISize2D size = getSize();
-
-    if (!m_minimized) {
-        m_minimized = true;
-        // save the hold height
-        // so the window can be restored later
-        m_restoredHeight = size.height;
-        size.height      = 20.0 * getHighResScale()[1];
-        m_minimizeButton->setTitle("1");
-    } else {
-        m_minimized = false;
-        size.height = m_restoredHeight;
-        m_minimizeButton->setTitle("0");
-    }
-
-    setSize(size);
-    uWinMan.ActivateControl(this);
-}
-
 void UIFloatingWindow::Pressed(Event *ev)
 {
     UIPoint2D p = MouseEventToClientPoint(ev);
@@ -175,18 +130,6 @@ void UIFloatingWindow::Pressed(Event *ev)
     m_clickOffset.x = p.x;
     m_clickOffset.y = p.y;
 
-    if (uid.time - 500 >= m_clicktime) {
-        m_clicktime = uid.time;
-    } else {
-        if (fabs(m_clickpoint.x - m_clickOffset.x) > 2.0 || fabs(m_clickpoint.y - m_clickOffset.y) > 2.0) {
-            m_clicktime = uid.time;
-        } else {
-            ProcessEvent(W_MinimizePressed);
-            m_clicktime = -20000;
-        }
-    }
-
-    m_clickpoint = m_clickOffset;
     if (m_clickOffset.y < 18.0) {
         uWinMan.setFirstResponder(this);
         m_isPressed = true;
@@ -236,9 +179,6 @@ void UIFloatingWindow::SizeChanged(Event *ev)
     m_childspace->setFrame(childRect);
     m_closeButton->setFrame(UIRect2D(
         m_frame.size.width - 18.0 * getHighResScale()[0], 2.0, 16.0 * getHighResScale()[0], 16.0 * getHighResScale()[1]
-    ));
-    m_minimizeButton->setFrame(UIRect2D(
-        m_frame.size.width - 36.0 * getHighResScale()[0], 2.0, 16.0 * getHighResScale()[0], 16.0 * getHighResScale()[1]
     ));
 }
 
@@ -312,14 +252,10 @@ void UIFloatingWindow::Draw(void)
     setForegroundColor(textColor);
     m_closeButton->setForegroundColor(textColor);
     m_closeButton->setBackgroundColor(titleBar, true);
-    m_minimizeButton->setForegroundColor(textColor);
-    m_minimizeButton->setBackgroundColor(titleBar, true);
 
-    if (!IsMinimized()) {
-        DrawBoxWithSolidBorder(
-            getClientFrame(), UColor(0.15, 0.195, 0.278, 1.0), UColor(0.075, 0.097, 0.139, 1.0), 2, 2, 1.0
-        );
-    }
+    DrawBoxWithSolidBorder(
+        getClientFrame(), UColor(0.15, 0.195, 0.278, 1.0), UColor(0.075, 0.097, 0.139, 1.0), 2, 2, 1.0
+    );
 
     const float maxTitleBarHeight = 20 * getHighResScale()[1];
 
@@ -350,7 +286,3 @@ UIChildSpaceWidget *UIFloatingWindow::getChildSpace(void)
     return m_childspace;
 }
 
-bool UIFloatingWindow::IsMinimized(void)
-{
-    return m_minimized;
-}

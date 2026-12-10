@@ -343,7 +343,7 @@ void Huff_offsetTransmit (huff_t *huff, int ch, byte *fout, int *offset, int max
 void Huff_Decompress(msg_t *mbuf, int offset) {
 	int			ch, i, j;
 	size_t		cch;
-	size_t		size;
+	int			size;	// signed, as ioq3's: a packet shorter than offset must return below
 	byte		seq[65536];
 	byte*		buffer;
 	huff_t		huff;

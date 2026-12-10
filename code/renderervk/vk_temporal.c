@@ -2350,6 +2350,10 @@ void VK_TemporalAo( VkCommandBuffer cmd, const float *fog ) {
 		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		VK_CHECK( qvkBeginCommandBuffer( acmd, &begin ) );
+		// after the last frame's compute (the queue's work before it, which
+		// the semaphores don't order this after): it wrote the history this
+		// reads, and reads what this writes (aoRaw, aoBlur, the other history)
+		VK_TemporalComputeBarrier( acmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT );
 		qvkCmdBindDescriptorSets( acmd, VK_PIPELINE_BIND_POINT_COMPUTE, vkt.aoLayout, 0, 1, &set, 0, NULL );
 		qvkCmdPushConstants( acmd, vkt.aoLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( push ), &push );
 		qvkCmdBindPipeline( acmd, VK_PIPELINE_BIND_POINT_COMPUTE, vkt.aoMainPipelines[q] );

@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "cg_remotepredict.h"
+#include "cg_viewkick.h"
 #include "cg_parsemsg.h"
 
 //============================================================================
@@ -700,6 +701,15 @@ static int CG_CalcViewValues(void)
         cg.refdefViewAngles[0] += cg.viewkick[0];
         cg.refdefViewAngles[1] += cg.viewkick[1];
 
+        // Added: the kick kept on the server's clock (cg_viewkick.c)
+        {
+            float kick[2];
+
+            CG_ViewKick_Angles(kick);
+            cg.refdefViewAngles[0] += kick[0];
+            cg.refdefViewAngles[1] += kick[1];
+        }
+
         if (cg.viewkick[0] || cg.viewkick[1]) {
             int   i;
             float fDecay;
@@ -831,8 +841,12 @@ void CG_EyeOffset(vec3_t *o_vOfs)
 
 void CG_EyeAngles(vec3_t *o_vAngles)
 {
-    (*o_vAngles)[0] = cg.refdefViewAngles[0];
-    (*o_vAngles)[1] = cg.refdefViewAngles[1];
+    // Added: the kick at the frame that runs the packet (cg_viewkick.c)
+    float kick[2];
+
+    CG_ViewKick_EyeAdjust(kick);
+    (*o_vAngles)[0] = cg.refdefViewAngles[0] + kick[0];
+    (*o_vAngles)[1] = cg.refdefViewAngles[1] + kick[1];
     (*o_vAngles)[2] = cg.refdefViewAngles[2];
 }
 
@@ -953,6 +967,8 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
 
     // Added: remote prediction reads every new snapshot as it arrives
     CG_RP_BeginFrame();
+    // Added: so does the view kick's (cg_viewkick.c)
+    CG_ViewKick_BeginFrame();
 
     // this counter will be bumped for every valid scene we generate
     cg.clientFrame++;

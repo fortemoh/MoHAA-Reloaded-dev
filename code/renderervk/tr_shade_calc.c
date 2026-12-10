@@ -1442,7 +1442,7 @@ void RB_CalcOffsetTexCoords( const float *offset, float *st )
         offsetS = r_static_shaderdata0->value;
     }
 
-	if (offset[0] != 1234567) {
+	if (offset[1] != 1234567) {
 		offsetT = offset[1];
 	} else if (backEnd.currentEntity) {
 		offsetT = backEnd.currentEntity->e.shader_data[1];
@@ -1553,6 +1553,24 @@ void RB_CalcMacroTexCoords( const  float* rate, float *st )
 }
 
 /*
+** RB_ScrollSpeed
+**
+** A tcMod scroll speed: fromEntity (1234567) takes the entity's shader data,
+** as tcMod offset and rotate read theirs
+*/
+static float RB_ScrollSpeed( float speed, int i )
+{
+	if ( speed != 1234567 ) {
+		return speed;
+	}
+	if ( backEnd.currentEntity ) {
+		return backEnd.currentEntity->e.shader_data[i];
+	}
+	return i ? r_static_shaderdata1->value * r_static_shadermultiplier1->value
+		: r_static_shaderdata0->value * r_static_shadermultiplier0->value;
+}
+
+/*
 ** RB_CalcScrollTexCoords
 */
 void RB_CalcScrollTexCoords( const float scrollSpeed[2], float *st )
@@ -1561,8 +1579,8 @@ void RB_CalcScrollTexCoords( const float scrollSpeed[2], float *st )
 	float timeScale = tess.shaderTime;
 	float adjustedScrollS, adjustedScrollT;
 
-	adjustedScrollS = scrollSpeed[0] * timeScale;
-	adjustedScrollT = scrollSpeed[1] * timeScale;
+	adjustedScrollS = RB_ScrollSpeed( scrollSpeed[0], 0 ) * timeScale;
+	adjustedScrollT = RB_ScrollSpeed( scrollSpeed[1], 1 ) * timeScale;
 
 	// clamp so coordinates don't continuously get larger, causing problems
 	// with hardware limits
@@ -2295,8 +2313,8 @@ static void RB_FxScroll( uint32_t *w, const float scrollSpeed[2] ) {
 	float timeScale = tess.shaderTime;
 	float adjustedScrollS, adjustedScrollT;
 
-	adjustedScrollS = scrollSpeed[0] * timeScale;
-	adjustedScrollT = scrollSpeed[1] * timeScale;
+	adjustedScrollS = RB_ScrollSpeed( scrollSpeed[0], 0 ) * timeScale;
+	adjustedScrollT = RB_ScrollSpeed( scrollSpeed[1], 1 ) * timeScale;
 	adjustedScrollS = adjustedScrollS - floor( adjustedScrollS );
 	adjustedScrollT = adjustedScrollT - floor( adjustedScrollT );
 	RB_FxAdd( w, adjustedScrollS, adjustedScrollT );
@@ -2412,7 +2430,7 @@ static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 			} else {
 				offsetS = r_static_shaderdata0->value;
 			}
-			if ( offset[0] != 1234567 ) {
+			if ( offset[1] != 1234567 ) {
 				offsetT = offset[1];
 			} else if ( backEnd.currentEntity ) {
 				offsetT = backEnd.currentEntity->e.shader_data[1];

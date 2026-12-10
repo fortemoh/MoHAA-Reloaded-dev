@@ -205,6 +205,8 @@ void Cbuf_Execute (int msec)
 		}
 
 		// find a \n or ; line break
+		// (the cgame's stufftext filter, CG_IsStatementAllowed, splits a server's text by these same rules: change
+		// both together; the unit test test_stufftext_filter checks the two against each other)
 		text = (char *)cmd_text.data;
 
 		quotes = 0;
@@ -639,6 +641,8 @@ will point into this temporary buffer.
 */
 // NOTE TTimo define that to track tokenization issues
 //#define TKN_DBG
+// (the cgame's stufftext filter reads a statement's first tokens by these same rules, CG_StatementToken: change
+// both together; the unit test test_stufftext_filter checks the two against each other)
 static void Cmd_TokenizeString2( const char *text_in, qboolean ignoreQuotes ) {
 	const char	*text;
 	char	*textOut;

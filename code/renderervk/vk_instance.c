@@ -850,6 +850,14 @@ static void VK_CreateLogicalDevice( void ) {
 		}
 	}
 
+	qvkSetHdrMetadataEXT = NULL;
+	if ( vko.metadata ) {
+		qvkSetHdrMetadataEXT = (PFN_vkSetHdrMetadataEXT)qvkGetDeviceProcAddr( vk.device, "vkSetHdrMetadataEXT" );
+		if ( !qvkSetHdrMetadataEXT ) {
+			vko.metadata = qfalse;
+		}
+	}
+
 	qvkGetDeviceQueue( vk.device, vk.queueFamily, 0, &vk.queue );
 
 	qvkGetCalibratedTimestampsKHR = NULL;
@@ -894,6 +902,9 @@ static void VK_CreateLogicalDevice( void ) {
 	}
 }
 
+// the window's properties (VK_GetWindowProperties)
+static SDL_PropertiesID vk_windowProps;
+
 void VK_CreateDevice( void ) {
 	ri.Printf( PRINT_ALL, "Initializing Vulkan\n" );
 
@@ -902,6 +913,7 @@ void VK_CreateDevice( void ) {
 	if ( !SDL_Vulkan_CreateSurface( SDL_window, vk.instance, NULL, &vk.surface ) ) {
 		ri.Error( ERR_FATAL, "Vulkan: SDL_Vulkan_CreateSurface failed: %s", SDL_GetError() );
 	}
+	vk_windowProps = SDL_GetWindowProperties( SDL_window );
 
 	VK_SelectPhysicalDevice();
 	VK_CreateLogicalDevice();
@@ -954,13 +966,18 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat( void ) {
 	if ( !numFormats ) {
 		ri.Error( ERR_FATAL, "Vulkan: the window has no surface format" );
 	}
-	formats = ri.Hunk_AllocateTempMemory( sizeof( *formats ) * numFormats );
+	// VK_Alloc, not the engine's temporary memory: a swapchain is remade on
+	// the render thread too (r_smp: a resize, an out-of-date present)
+	formats = VK_Alloc( sizeof( *formats ) * numFormats );
+	if ( !formats ) {
+		ri.Error( ERR_FATAL, "Vulkan: out of memory for the surface formats" );
+	}
 	VK_CHECK( qvkGetPhysicalDeviceSurfaceFormatsKHR( vk.physicalDevice, vk.surface, &numFormats, formats ) );
 
 	// HDR output: an HDR format when the surface has one and the window is
 	// in HDR (vk_output.c)
 	if ( vko.enabled && VK_OutputChooseFormat( formats, numFormats, &chosen ) ) {
-		ri.Hunk_FreeTempMemory( formats );
+		VK_Free( formats );
 		return chosen;
 	}
 
@@ -983,7 +1000,7 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat( void ) {
 		}
 	}
 
-	ri.Hunk_FreeTempMemory( formats );
+	VK_Free( formats );
 
 	if ( chosen.format == VK_FORMAT_UNDEFINED ) {
 		ri.Error( ERR_FATAL, "Vulkan: no swapchain format supports blitting" );
@@ -997,7 +1014,11 @@ static VkPresentModeKHR VK_ChoosePresentMode( void ) {
 	uint32_t numModes, numWanted, i, j;
 
 	VK_CHECK( qvkGetPhysicalDeviceSurfacePresentModesKHR( vk.physicalDevice, vk.surface, &numModes, NULL ) );
-	modes = ri.Hunk_AllocateTempMemory( sizeof( *modes ) * ( numModes + 1 ) );
+	// VK_Alloc: on the render thread too, as VK_ChooseSurfaceFormat's
+	modes = VK_Alloc( sizeof( *modes ) * ( numModes + 1 ) );
+	if ( !modes ) {
+		ri.Error( ERR_FATAL, "Vulkan: out of memory for the present modes" );
+	}
 	VK_CHECK( qvkGetPhysicalDeviceSurfacePresentModesKHR( vk.physicalDevice, vk.surface, &numModes, modes ) );
 
 	// r_swapInterval: 0 no vsync, > 0 vsync, < 0 adaptive vsync; FIFO is
@@ -1022,7 +1043,7 @@ static VkPresentModeKHR VK_ChoosePresentMode( void ) {
 			}
 		}
 	}
-	ri.Hunk_FreeTempMemory( modes );
+	VK_Free( modes );
 
 	return chosen;
 }
@@ -1344,7 +1365,8 @@ void VK_CreateSwapchain( void ) {
 
 	VK_CHECK( qvkGetPhysicalDeviceSurfaceCapabilitiesKHR( vk.physicalDevice, vk.surface, &caps ) );
 
-	SDL_GetWindowSizeInPixels( SDL_window, &width, &height );
+	// as the main thread read it (r_smp: this may be the render thread)
+	VK_GetDrawableSize( &width, &height );
 	vk.swapchainDrawableWidth = width;
 	vk.swapchainDrawableHeight = height;
 	if ( caps.currentExtent.width != 0xFFFFFFFF ) {
@@ -1511,9 +1533,51 @@ const char *VK_SwapchainPresentModeName( void ) {
 
 /*
 ===============
+vk_update_window
+
+The window's size in pixels as the render thread reads it
+(VK_GetDrawableSize): r_smp checks and makes the swapchain there, and SDL's
+window calls are the main thread's. Read on the main thread once a frame
+(RE_BeginFrame) and before the first swapchain, the width and the height in
+one word so the thread never reads one without the other (Vulkan's images
+are far smaller than 16 bits a side)
+===============
+*/
+static SDL_AtomicU32 vk_drawableSize;
+
+void vk_update_window( void ) {
+	int width = 0, height = 0;
+
+	SDL_GetWindowSizeInPixels( SDL_window, &width, &height );
+	width = width > 0xFFFF ? 0xFFFF : width;
+	height = height > 0xFFFF ? 0xFFFF : height;
+	SDL_SetAtomicU32( &vk_drawableSize, ( (Uint32)width << 16 ) | (Uint32)height );
+}
+
+/*
+===============
+VK_GetWindowProperties
+
+The window's properties, for its HDR state (vk_output.c, on the render
+thread too with r_smp): read with its surface (VK_CreateDevice), on the
+main thread before the render thread starts. SDL's property calls are any
+thread's
+===============
+*/
+uint32_t VK_GetWindowProperties( void ) {
+	return vk_windowProps;
+}
+
+/*
+===============
 VK_GetDrawableSize
+
+The window's size as the main thread last read it (vk_update_window)
 ===============
 */
 void VK_GetDrawableSize( int *width, int *height ) {
-	SDL_GetWindowSizeInPixels( SDL_window, width, height );
+	Uint32 size = SDL_GetAtomicU32( &vk_drawableSize );
+
+	*width = (int)( size >> 16 );
+	*height = (int)( size & 0xFFFF );
 }

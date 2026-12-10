@@ -2616,15 +2616,10 @@ qboolean R_ImageExists(const char* name) {
     if (name)
     {
         hash = generateHashValue(name);
-        image = hashTable[hash];
-
-        if (hash)
+        for (image = hashTable[hash]; image != NULL; image = image->next)
         {
-            for (; image != NULL; image = image->next)
-            {
-                if (!strcmp(name, image->imgName)) {
-                    return qtrue;
-                }
+            if (!strcmp(name, image->imgName)) {
+                return qtrue;
             }
         }
     }
@@ -2948,6 +2943,9 @@ void R_DumpTextureMemory() {
     fileHandle_t stat_file;
 
     stat_file = ri.FS_OpenFileWrite("textureuse.csv");
+    if (!stat_file) {
+        return;
+    }
 
     Label1 = "Texture Name,";
     ri.FS_Write(Label1, strlen(Label1), stat_file);
@@ -2974,6 +2972,8 @@ void R_DumpTextureMemory() {
         ri.FS_Write(str_buffer, strlen(str_buffer), stat_file);
         ri.FS_Write(", ", 2, stat_file);
     }
+
+    ri.FS_CloseFile(stat_file);
 }
 
 /*
@@ -2990,7 +2990,7 @@ int R_CountTextureMemory() {
     total_bytes = 0;
 
     for (i = 0; i < tr.numImages; i++) {
-        total_bytes = tr.images[i].bytesUsed;
+        total_bytes += tr.images[i].bytesUsed;
     }
 
     return total_bytes;

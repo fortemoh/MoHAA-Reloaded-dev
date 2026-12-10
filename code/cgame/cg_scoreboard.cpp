@@ -178,6 +178,13 @@ static void CG_HudScoreEntry(int clientNum, int team, qboolean dead, const char 
     }
 }
 
+// Added: a client's name for the scores, "" for a number no client has (the
+// numbers are the server's)
+static const char *CG_ScoreName(int clientNum)
+{
+    return clientNum >= 0 && clientNum < MAX_CLIENTS ? cg.clientinfo[clientNum].name : "";
+}
+
 void CG_ParseScores_ver_15()
 {
     int      i;
@@ -348,7 +355,7 @@ void CG_ParseScores_ver_15()
                 szString3[0] = 0;
             } else {
                 Q_strncpyz(szString2, va("%i", iClientNum), sizeof(szString2));
-                Q_strncpyz(szString3, cg.clientinfo[iClientNum].name, sizeof(szString3));
+                Q_strncpyz(szString3, CG_ScoreName(iClientNum), sizeof(szString3));
             }
 
             Q_strncpyz(szString4, cgi.Argv(2 + iCurrentEntry + iDatumCount * i), sizeof(szString4));
@@ -359,7 +366,7 @@ void CG_ParseScores_ver_15()
 
             if (cgs.gametype >= GT_TEAM_ROUNDS && iClientNum == -1
                 && (iClientTeam == TEAM_ALLIES || iClientTeam == TEAM_AXIS)) {
-                strcat(szString4, va(" %s", cgi.LV_ConvertString("Wins")));
+                Q_strcat(szString4, sizeof(szString4), va(" %s", cgi.LV_ConvertString("Wins")));
                 szString5[0] = 0;
             }
 
@@ -389,7 +396,7 @@ void CG_ParseScores_ver_15()
             iClientNum = atoi(cgi.Argv(iCurrentEntry + iDatumCount * i));
             if (iClientNum >= 0) {
                 Q_strncpyz(szString2, va("%i", iClientNum), sizeof(szString2));
-                Q_strncpyz(szString3, cg.clientinfo[iClientNum].name, sizeof(szString3));
+                Q_strncpyz(szString3, CG_ScoreName(iClientNum), sizeof(szString3));
                 Q_strncpyz(szString4, cgi.Argv(1 + iCurrentEntry + iDatumCount * i), sizeof(szString4));
                 Q_strncpyz(szString5, cgi.Argv(2 + iCurrentEntry + iDatumCount * i), sizeof(szString5));
                 Q_strncpyz(szString6, cgi.Argv(3 + iCurrentEntry + iDatumCount * i), sizeof(szString6));
@@ -572,7 +579,7 @@ void CG_ParseScores_ver_6()
                 // spectating
                 szString2[0] = 0;
             } else {
-                Q_strncpyz(szString2, cg.clientinfo[iClientNum].name, sizeof(szString2));
+                Q_strncpyz(szString2, CG_ScoreName(iClientNum), sizeof(szString2));
             }
 
             Q_strncpyz(szString3, cgi.Argv(2 + iCurrentEntry + iDatumCount * i), sizeof(szString3));
@@ -607,7 +614,7 @@ void CG_ParseScores_ver_6()
         } else {
             iClientNum = atoi(cgi.Argv(iCurrentEntry + iDatumCount * i));
             if (iClientNum >= 0) {
-                Q_strncpyz(szString2, cg.clientinfo[iClientNum].name, sizeof(szString2));
+                Q_strncpyz(szString2, CG_ScoreName(iClientNum), sizeof(szString2));
                 Q_strncpyz(szString3, cgi.Argv(1 + iCurrentEntry + iDatumCount * i), sizeof(szString3));
                 Q_strncpyz(szString4, cgi.Argv(2 + iCurrentEntry + iDatumCount * i), sizeof(szString4));
                 Q_strncpyz(szString5, cgi.Argv(3 + iCurrentEntry + iDatumCount * i), sizeof(szString5));

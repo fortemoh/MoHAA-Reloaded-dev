@@ -623,6 +623,16 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 
 	BufferedFileRewind(BF, BytesToRewind);
 
+	/*
+	 *  The zlib header and checkvalue must be there (the length puff() gets
+	 *  leaves them out).
+	 */
+
+	if(CompressedDataLength < PNG_ZlibHeader_Size + PNG_ZlibCheckValue_Size)
+	{
+		return((uint32_t)-1);
+	}
+
 	CompressedData = ri.Malloc(CompressedDataLength);
 	if(!CompressedData)
 	{
@@ -2141,10 +2151,11 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 		}
 
 		/*
-		 *  Check if Length is divisible by 3
+		 *  Check if Length is divisible by 3,
+		 *  and holds at most 256 entries (OutPal's).
 		 */
 
-		if(ChunkHeaderLength % 3)
+		if((ChunkHeaderLength % 3) || (ChunkHeaderLength > 256 * 3))
 		{
 			CloseBufferedFile(ThePNG);
 

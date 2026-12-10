@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Functions for doing model animation and attachments
 
 #include "cg_local.h"
+#include "cg_remotepredict.h"
 #include "../corepp/tiki.h"
 
 // Added: an animation an entity coming into the snapshots is this far into (s) began
@@ -71,9 +72,9 @@ Added in Reloaded: the player aimed at (the server's STAT_INFOCLIENT: a team
 mate, or anyone while spectating free; kept 1.5 s after looking away) shown
 CS2's way in place of their head icon: their name, their health under it and
 an arrow down to them, drawn by the client in the HUD's look
-(cgi.UI_DrawTeamTag); over their feet at their box's height (eased as they
-crouch or stand), not their head, which sways even standing still. Not
-while following a player (the HUD names them),
+(cgi.UI_DrawTeamTag); over their head like their head icon, its arrow just
+over their helmet, but not leaning with them (easier read). Not while
+following a player (the HUD names them),
 under the Reloaded menus, with the HUD hidden or cg_hud_targetinfo 0; not
 behind the world
 ===============
@@ -81,9 +82,7 @@ behind the world
 static int      cg_tagClient = -1; // the player tagged this frame, -1 none
 static qboolean cg_tagEyesSet;     // their eyes found this frame (their model added)
 static vec3_t   cg_tagEyes;        // (seen from the view: the tag drawn)
-static vec3_t   cg_tagPoint;       // the arrow's tip: over their feet, cg_tagHeight up
-static int      cg_tagHeightOf = -1; // whose height cg_tagHeight is, -1 nobody's
-static float    cg_tagHeight;        // their box's top over their feet, eased
+static vec3_t   cg_tagPoint;       // the arrow's tip: 10 over their eyes, their lean left out
 
 /*
 ===============
@@ -123,15 +122,15 @@ void CG_TeamTagFrame(void)
 CG_TeamTagEyes
 
 The tagged player's eyes, as their model is added (seen or not), and the
-tag's point: over their feet, at their box's top (94 standing, 54 or 60
-crouching) eased in a fifth of a second; the eyes' height and 12 when the
-box isn't sent
+tag's point: the eyes less their way to the player's side (a lean rolls the
+spine sideways, bg_pmove.cpp PmoveAdjustAngleSettings; the stance's head
+forward or back is kept), 10 up, a few over a helmet's top (some 7; a bare
+head's 5), under the head icon's middle (20, CG_PlayerTeamIcon)
 ===============
 */
 static void CG_TeamTagEyes(refEntity_t *pModel, entityState_t *pPlayerState)
 {
-    vec3_t mins, maxs;
-    float  h;
+    vec3_t d;
     int    i, iTag;
 
     if (pPlayerState->number != cg_tagClient) {
@@ -149,17 +148,9 @@ static void CG_TeamTagEyes(refEntity_t *pModel, entityState_t *pPlayerState)
         }
     }
     cg_tagEyesSet = qtrue;
-
-    IntegerToBoundingBox(pPlayerState->solid, mins, maxs);
-    h = maxs[2] >= 8.0f ? maxs[2] : cg_tagEyes[2] - pModel->origin[2] + 12.0f;
-    if (cg_tagHeightOf != cg_tagClient) {
-        cg_tagHeightOf = cg_tagClient;
-        cg_tagHeight   = h;
-    } else {
-        cg_tagHeight += (h - cg_tagHeight) * Q_min(1.0f, cg.frametime * 0.006f);
-    }
-    VectorCopy(pModel->origin, cg_tagPoint);
-    cg_tagPoint[2] += cg_tagHeight + 4.0f;
+    VectorSubtract(cg_tagEyes, pModel->origin, d);
+    VectorMA(cg_tagEyes, -DotProduct(d, pModel->axis[1]), pModel->axis[1], cg_tagPoint);
+    cg_tagPoint[2] += 10.0f;
 }
 
 /*
@@ -178,7 +169,6 @@ void CG_DrawTeamTag(void)
     int     health;
 
     if (cg_tagClient < 0 || !cg_tagEyesSet) {
-        cg_tagHeightOf = -1;
         return;
     }
     CG_Trace(
@@ -1224,6 +1214,17 @@ void CG_ProcessPlayerModel()
     cg_forceModel->modified        = qfalse;
 }
 
+// the shadow of a model to be drawn, when it casts one, in range and in view
+static void CG_ModelShadow(centity_t *cent, refEntity_t *model)
+{
+    if (!(cent->currentState.renderfx & RF_DONTDRAW) && (model->renderfx & RF_SHADOW) && cg_shadows->integer
+        && !CG_SimpleDistanceCull(model->origin, Square(1400))
+        && !CG_FrustumCullSphere(model->origin, model->radius + 64)) {
+        // add the shadow
+        CG_EntityShadow(cent, model);
+    }
+}
+
 /*
 ===============
 CG_ModelAnim
@@ -1234,11 +1235,14 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     entityState_t *s1;
     entityState_t *sNext = NULL;
     refEntity_t    model;
+    refEntity_t    posed;
+    refEntity_t   *drawn;
     int            i;
     vec3_t         vMins, vMaxs, vTmp;
     const char    *szTagName;
     int            iAnimFlags;
     qboolean       bThirdPerson = qfalse;
+    qboolean       bRemotePlayer;
 
     s1 = &cent->currentState;
 
@@ -1527,11 +1531,15 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         }
     }
 
-    if (!(s1->renderfx & RF_DONTDRAW) && (model.renderfx & RF_SHADOW) && cg_shadows->integer
-        && !CG_SimpleDistanceCull(model.origin, Square(1400))
-        && !CG_FrustumCullSphere(model.origin, model.radius + 64)) {
-        // add the shadow
-        CG_EntityShadow(cent, &model);
+    // Changed: another player's shadow, eye tag and team icon come after
+    // remote prediction has posed them (below), from the pose that is drawn.
+    // They came first, posing the skeleton at stock's time, so the shadow's
+    // feet, the tag and the icon lagged the drawn lean and crouch, and the
+    // skeleton was posed twice where the footsteps (stock's time) didn't need it
+    bRemotePlayer = s1->eType == ET_PLAYER && s1->number != cg.snap->ps.clientNum;
+
+    if (!bRemotePlayer) {
+        CG_ModelShadow(cent, &model);
     }
 
     iAnimFlags = 0;
@@ -1602,7 +1610,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         cent->bFootOnGround_Right = qtrue;
     }
 
-    if (cent->currentState.eType == ET_PLAYER && !(cent->currentState.eFlags & EF_DEAD)) {
+    if (!bRemotePlayer && cent->currentState.eType == ET_PLAYER && !(cent->currentState.eFlags & EF_DEAD)) {
         // Added in Reloaded
         CG_TeamTagEyes(&model, &cent->currentState);
         CG_PlayerTeamIcon(&model, &cent->currentState);
@@ -1759,6 +1767,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     }
 
     model.reType = RT_MODEL;
+    drawn        = &model;
     if (!(s1->renderfx & RF_DONTDRAW)) {
         cgi.R_Model_GetHandle(model.hModel);
         if (VectorCompare(model.origin, vec3_origin)) {
@@ -1767,7 +1776,24 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         }
 
         // add to refresh list
-        cgi.R_AddRefEntityToScene(&model, s1->parent);
+        // Changed: remote prediction poses another player for the time it draws
+        // their position for (CG_RP_PoseModel). The copy is what is drawn; the
+        // animations' commands below keep stock's times.
+        if (bRemotePlayer) {
+            if (CG_RP_PoseModel(cent, &model, &posed)) {
+                // the skeleton keeps a frame's first pose, and the footstep checks above may have made one
+                cgi.ForceUpdatePose(&posed);
+                drawn = &posed;
+            }
+            CG_ModelShadow(cent, drawn);
+        }
+        cgi.R_AddRefEntityToScene(drawn, s1->parent);
+    }
+
+    if (bRemotePlayer && !(cent->currentState.eFlags & EF_DEAD)) {
+        // (Added in Reloaded) after the pose, from the one drawn
+        CG_TeamTagEyes(drawn, &cent->currentState);
+        CG_PlayerTeamIcon(drawn, &cent->currentState);
     }
 
     CG_UpdateEntityEmitters(s1->number, &model, cent);

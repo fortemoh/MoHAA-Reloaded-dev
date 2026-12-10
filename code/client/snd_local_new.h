@@ -220,7 +220,6 @@ void load_sfx_info();
 //
 
 sfx_t *S_FindName(const char *name, int sequenceNumber);
-void   S_DefaultSound(sfx_t *sfx);
 
 void S_LoadData(soundsystemsavegame_t *pSave);
 void S_SaveData(soundsystemsavegame_t *pSave);

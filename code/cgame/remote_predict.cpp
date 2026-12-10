@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // not part of either repository.
 
 #include "remote_predict.h"
+#include "../fgame/bg_lean.h"
 
 #include <math.h>
 #include <string.h>
@@ -237,6 +238,9 @@ void RP_ClassifyAnim(const char *name, rpAnim_t *out)
             for (int j = 0; j < n; j++) {
                 if (!strcmp(tok[j], "run")) {
                     out->run = 1;
+                }
+                if (!strcmp(tok[j], "takeoff")) {
+                    out->takeoff = 1;
                 }
             }
             return;
@@ -496,10 +500,23 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
     cur->W   = RP_WishSpeed(obs);
     vz       = obs->velocity[2];
     cur->air = obs->legs.cls == RPL_JUMP || obs->legs.cls == RPL_FALL || fabsf(vz) > 150;
+    // Added: a takeoff animation on a player still on the ground (on a slope
+    // they have some vertical speed), who was on it a snapshot ago: the jump
+    // gets its speed RP_JUMP_DELAY after the state began, on the first server
+    // frame from then
+    if (prev && !prev->air && obs->legs.cls == RPL_JUMP && obs->legs.takeoff && fabsf(vz) <= 150) {
+        const int frame = srv->frameMsec > 0 ? srv->frameMsec : 50;
+
+        cur->jumpIn = (RP_JUMP_DELAY + frame - 1) / frame * frame;
+    }
     if (prev) {
-        int dtr = obs->trTime - prev->obs.trTime;
+        int dtr  = obs->trTime - prev->obs.trTime;
+        int step = obs->serverTime - prev->obs.serverTime;
+        // Changed: over a snapshot lost between them (two server frames) too:
+        // the server ran every command between the two command times, and the
+        // keys are found over that span as over one frame's.
         cur->trans = obs->trTime && prev->obs.trTime && obs->teleportBit == prev->obs.teleportBit
-                  && obs->serverTime - prev->obs.serverTime == srv->frameMsec && dtr > 0 && dtr <= 300 && !cur->air
+                  && (step == srv->frameMsec || step == 2 * srv->frameMsec) && dtr > 0 && dtr <= 300 && !cur->air
                   && !prev->air;
     }
     RP_Infer(p, srv);
@@ -692,6 +709,222 @@ int RP_Predict(const rpPlayer_t *p, const rpServer_t *srv, double targetTime, in
 
 /*
 ==================
+Pose
+==================
+*/
+
+#define RP_LEAN_EPS  0.05f  // degrees: a smaller change between snapshots is no change
+#define RP_BLEND_EPS 0.004f // one step of the 8-bit weight a snapshot carries
+
+float RP_PredictLean(
+    float prev, float cur, float horizonMsec, float leanMax, float leanAdd, float leanSpeed, float leanRecoverSpeed
+)
+{
+    float lean = cur;
+    float left = horizonMsec;
+    int   out; // leaning further out (the key is held) rather than recovering
+
+    if (!(horizonMsec > 0) || leanMax <= 0 || fabsf(cur - prev) <= RP_LEAN_EPS) {
+        return cur;
+    }
+    // Changed: a lean that came back to 0 (as sent: under about 0.1 degree)
+    // has recovered (bg_pmove's recovery stops there), not crossed over.
+    // (cur > 0) != (prev > 0) counted 0 as the left: a lean from the right
+    // back to upright was run on out to the left (15 to 24 degrees over a 50
+    // to 90 ms horizon at AA's settings, more with more ping)
+    out = fabsf(cur) > fabsf(prev) || (cur != 0 && (cur > 0) != (prev > 0));
+    while (left > 0) {
+        const float frametime = (left < RP_PATH_STEP ? left : (float)RP_PATH_STEP) * 0.001f;
+
+        left -= RP_PATH_STEP;
+        if (out) {
+            lean = cur < prev ? PM_LeanLeft(lean, frametime, leanMax, leanAdd, leanSpeed)
+                              : PM_LeanRight(lean, frametime, leanMax, leanAdd, leanSpeed);
+        } else {
+            // bg_pmove's recovery (Pmove, the lean keys up)
+            const float angle = lean * frametime * leanRecoverSpeed;
+            float       step;
+
+            if (lean <= 0.0f) {
+                step = frametime * -leanSpeed;
+                if (step >= angle) {
+                    step = angle;
+                }
+                lean -= step;
+                if (lean > 0) {
+                    lean = 0;
+                }
+            } else {
+                step = frametime * leanSpeed;
+                if (step <= angle) {
+                    step = angle;
+                }
+                lean -= step;
+                if (lean < 0) {
+                    lean = 0;
+                }
+            }
+            if (lean == 0) {
+                break;
+            }
+        }
+    }
+    return lean;
+}
+
+void RP_PredictBlend(const rpSlot_t prev[2], const rpSlot_t cur[2], int frameMsec, float aheadMsec, float out[2])
+{
+    const float rise[2] = {cur[0].weight - prev[0].weight, cur[1].weight - prev[1].weight};
+    int         in      = -1;
+
+    out[0] = cur[0].weight;
+    out[1] = cur[1].weight;
+    if (!(aheadMsec > 0) || frameMsec <= 0) {
+        return;
+    }
+    if (rise[0] > RP_BLEND_EPS && rise[0] >= rise[1]) {
+        in = 0;
+    } else if (rise[1] > RP_BLEND_EPS) {
+        in = 1;
+    }
+    if (in >= 0) {
+        // one coming in: the other goes out by as much (Player::AdjustAnimBlends)
+        float w = cur[in].weight + rise[in] * aheadMsec / frameMsec;
+        float old;
+
+        if (w > 1) {
+            w = 1;
+        }
+        old = cur[in ^ 1].weight - (w - cur[in].weight);
+        if (old < 0.01f) {
+            // the blend is over: the server stops the old one
+            old = 0;
+            if (cur[in ^ 1].weight > 0) {
+                w = 1;
+            }
+        }
+        out[in]     = w;
+        out[in ^ 1] = old;
+        return;
+    }
+    // none coming in: one going out with nothing in its place (the torso's animation stopped)
+    for (int i = 0; i < 2; i++) {
+        if (rise[i] < -RP_BLEND_EPS && prev[i].index == cur[i].index) {
+            float w = cur[i].weight + rise[i] * aheadMsec / frameMsec;
+
+            out[i] = w < 0.01f ? 0 : w;
+        }
+    }
+}
+
+float RP_PredictAnimTime(
+    const rpSlot_t *prev, const rpSlot_t *cur, int frameMsec, float aheadMsec, float length, int loop
+)
+{
+    float rate = 1.0f; // the server's clock
+    float t;
+
+    if (!(aheadMsec > 0)) {
+        return cur->time;
+    }
+    if (prev && frameMsec > 0 && prev->index == cur->index && prev->weight > 0 && cur->time >= prev->time) {
+        // as fast as it ran over the last frame: a paused one stays, a synced one keeps its own pace
+        rate = (cur->time - prev->time) * 1000.0f / frameMsec;
+        if (rate > 2.0f) {
+            rate = 2.0f;
+        }
+    }
+    t = cur->time + rate * aheadMsec * 0.001f;
+    if (length > 0 && t >= length) {
+        t = loop ? fmodf(t, length) : length;
+    }
+    return t;
+}
+
+int RP_NewestLegs(
+    const int index[2], const float weight[2], const int *lastIndex, const float *lastWeight, int lastSlot
+)
+{
+    int slot = lastSlot;
+
+    if (!lastIndex) {
+        return weight[0] >= weight[1] ? 0 : 1;
+    }
+    {
+        const int c0 = index[0] != lastIndex[0] && weight[0] > 0;
+        const int c1 = index[1] != lastIndex[1] && weight[1] > 0;
+
+        if (c0 != c1) {
+            slot = c0 ? 0 : 1;
+        } else if (weight[0] > lastWeight[0] + 1e-3f) {
+            slot = 0;
+        } else if (weight[1] > lastWeight[1] + 1e-3f) {
+            slot = 1;
+        } else if (weight[slot] < 0.5f) {
+            slot ^= 1;
+        }
+    }
+    return slot;
+}
+
+int RP_LegsTurning(const rpAnim_t *a, float weightA, const rpAnim_t *b, float weightB)
+{
+    return weightA > RP_BLEND_EPS && weightB > RP_BLEND_EPS && a->cls == RPL_MOVE && b->cls == RPL_MOVE
+        && a->dir != b->dir;
+}
+
+int RP_LegsAlone(const rpAnim_t *a, float weightA, const rpAnim_t *b, float weightB)
+{
+    if (weightA > RP_BLEND_EPS) {
+        return !(weightB > RP_BLEND_EPS) && a->cls == RPL_MOVE;
+    }
+    return weightB > RP_BLEND_EPS && b->cls == RPL_MOVE;
+}
+
+void RP_RhythmObserve(rpRhythm_t *r, int serverTime, const rpAnim_t *newest)
+{
+    if (newest->cls != RPL_MOVE) {
+        // standing, in the air: the rhythm is over
+        r->dir  = RPD_NONE;
+        r->hold = 0;
+        return;
+    }
+    if (newest->dir == r->dir) {
+        return;
+    }
+    r->hold  = r->dir != RPD_NONE ? serverTime - r->since : 0;
+    r->dir   = newest->dir;
+    r->since = serverTime;
+}
+
+int RP_RhythmDue(const rpRhythm_t *r, float heldMsec, float aheadMsec, int frameMsec)
+{
+    return r->dir != RPD_NONE && r->hold > 0 && heldMsec > (float)r->hold
+        && heldMsec <= (float)r->hold + aheadMsec + (float)frameMsec;
+}
+
+float RP_AnimTimeGap(float shown, float now, float length, int loop)
+{
+    float gap = shown - now;
+
+    if (loop && length > 0) {
+        gap = fmodf(gap, length);
+        if (gap > 0.5f * length) {
+            gap -= length;
+        } else if (gap < -0.5f * length) {
+            gap += length;
+        }
+    }
+    return gap;
+}
+
+int RP_SlotReplaced(int shownAnim, float shownWeight, int anim)
+{
+    return shownAnim >= 0 && shownAnim != anim && shownWeight > 0.01f;
+}
+
+/*
+==================
 Server learning
 ==================
 */
@@ -798,4 +1031,103 @@ float RP_LeadMean(const rpLead_t *l, int frameMsec)
     }
     // a command fires on the frame after it arrives: on average half a frame later
     return v[n / 2] + 0.5f * frameMsec;
+}
+
+/*
+==================
+Shooter lead from our own commands
+==================
+*/
+
+void RP_ClickReset(rpClickLead_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    l->lastCmd = -1;
+}
+
+int RP_ClickPush(rpClickLead_t *l, const rpClick_t *c)
+{
+    int next;
+
+    if (c->msec <= 0 || c->stamp <= 0) {
+        return 0;
+    }
+    // time went back (a map change or restart): what waits is from before it
+    if (l->head != l->tail && c->picture < l->clicks[(l->head + RP_CLICKS - 1) % RP_CLICKS].picture) {
+        RP_ClickReset(l);
+    }
+    next = (l->head + 1) % RP_CLICKS;
+    if (next == l->tail) {
+        l->tail = (l->tail + 1) % RP_CLICKS;
+    }
+    l->clicks[l->head] = *c;
+    l->head            = next;
+    return 1;
+}
+
+void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
+{
+    float sum = 0, weight = 0;
+    // a snapshot between the one before and this one was lost or not sent: each
+    // of these commands was run in this one's server frame or in one before it,
+    // and which is not known. This one's time would be too long for some
+    const int gap = l->frameMsec > 0 && l->lastAck > 0 && serverTime - l->lastAck > l->frameMsec;
+
+    l->lastAck = serverTime;
+    while (l->tail != l->head) {
+        const rpClick_t *c    = &l->clicks[l->tail];
+        const float      lead = (float)(serverTime - c->picture - c->early);
+
+        if (c->stamp > commandTime) {
+            if (c->stamp > commandTime + 5000) {
+                // not from this game's time
+                RP_ClickReset(l);
+                return;
+            }
+            break;
+        }
+        if (!gap && lead > 0 && lead < 1000) {
+            sum += lead * c->msec;
+            weight += c->msec;
+        }
+        l->tail = (l->tail + 1) % RP_CLICKS;
+    }
+    if (weight > 0) {
+        l->mean[l->next]   = sum / weight;
+        l->weight[l->next] = weight;
+        l->next            = (l->next + 1) % 64;
+        if (l->count < 64) {
+            l->count++;
+        }
+    }
+}
+
+float RP_ClickMean(const rpClickLead_t *l)
+{
+    float v[64], median;
+    float sum = 0, weight = 0;
+    int   n   = l->count;
+
+    if (n < 4) {
+        return -1;
+    }
+    memcpy(v, l->mean, sizeof(float) * n);
+    for (int i = 1; i < n; i++) {
+        float x = v[i];
+        int   j = i - 1;
+        while (j >= 0 && v[j] > x) {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = x;
+    }
+    median = v[n / 2];
+    // commands that were held up (a hitch, lost packets) are not what the next ones are
+    for (int i = 0; i < n; i++) {
+        if (fabsf(l->mean[i] - median) <= 60) {
+            sum += l->mean[i] * l->weight[i];
+            weight += l->weight[i];
+        }
+    }
+    return weight > 0 ? sum / weight : -1;
 }

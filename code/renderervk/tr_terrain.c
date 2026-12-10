@@ -1626,19 +1626,20 @@ The frame's copy of what the back end draws of a patch (terrainPatchFrame_t):
 the render thread draws the frame while the next frame's tessellation
 changes the patch's lists, so the slots of its drawn triangles are taken
 now, into the frame's data (the patch's cached list when there is one,
-RB_TerrainPatchIndexes). With the frame's pools full the patch's own lists
-are drawn, as before
+RB_TerrainPatchIndexes). With the frame's indexes full the patch's own lists
+are drawn, as before; with its patches full the patch isn't drawn
 ================
 */
 static surfaceType_t *R_TerrainFrameSurface(cTerraPatchUnpacked_t *patch)
 {
+    static surfaceType_t skip = SF_SKIP;
     terrainPatchFrame_t *f;
     const glIndex_t     *kept;
     glIndex_t           *out;
     int                  n = 0, i;
 
     if (backEndData->numTerrainSurfs >= MAX_TERRAIN_FRAME_PATCHES) {
-        return (surfaceType_t *)&patch->drawinfo;
+        return &skip;
     }
     f              = &backEndData->terrainSurfs[backEndData->numTerrainSurfs++];
     f->surfaceType = SF_TERRAIN_PATCH;

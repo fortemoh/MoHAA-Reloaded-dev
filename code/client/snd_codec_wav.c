@@ -289,9 +289,11 @@ int S_WAV_CodecReadStream(snd_stream_t *stream, int bytes, void *buffer)
 		return 0;
 	if(bytes > remaining)
 		bytes = remaining;
+	bytes = FS_Read(buffer, bytes, stream->file);
+	if(bytes <= 0)
+		return 0;
 	stream->pos += bytes;
 	samples = (bytes / stream->info.width) / stream->info.channels;
-	FS_Read(buffer, bytes, stream->file);
 	S_ByteSwapRawSamples(samples, stream->info.width, stream->info.channels, buffer);
 	return bytes;
 }

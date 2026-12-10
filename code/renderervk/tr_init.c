@@ -1991,6 +1991,10 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	ri.Cmd_RemoveCommand ("gfxinfo");
 	ri.Cmd_RemoveCommand( "modelist" );
 	ri.Cmd_RemoveCommand( "shaderstate" );
+	ri.Cmd_RemoveCommand( "farplane_info" );
+	ri.Cmd_RemoveCommand( "r_infostaticmodels" );
+	ri.Cmd_RemoveCommand( "r_infoworldtris" );
+	ri.Cmd_RemoveCommand( "ter_crater" );
 
 
 	if ( tr.registered ) {
@@ -2028,6 +2032,13 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	R_2DListsShutdown();
 
 	tr.registered = qfalse;
+
+	// the frames' data (R_Init)
+	ri.Free( backEndDataArray[0] );
+	if ( backEndDataArray[1] != backEndDataArray[0] ) {
+		ri.Free( backEndDataArray[1] );
+	}
+	backEndDataArray[0] = backEndDataArray[1] = NULL;
 }
 
 //extern qboolean scr_initialized;
@@ -2062,6 +2073,9 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
 
 	R_PrebuildReset();
 	R_SetupShaders();
+	// the fonts' shaders again, here: r_smp's render thread draws kept 2D
+	// lists' strings
+	R_ReloadFontShaders();
 	R_InitLensFlare();
 	R_LevelMarksInit();
 
@@ -2237,6 +2251,7 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.GetFontHeight = R_GetFontHeight;
 	re.GetFontStringWidth = R_GetFontStringWidth;
 	re.SwipeBegin = RE_SwipeBegin;
+	re.SwipePoint = RE_SwipePoint;
 	re.SwipeEnd = RE_SwipeEnd;
 	re.SetRenderTime = RE_SetRenderTime;
 	re.Noise = R_NoiseGet4f;

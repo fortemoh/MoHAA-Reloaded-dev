@@ -4155,16 +4155,6 @@ void omaha_channel::start_sample()
 
 /*
 ==============
-omaha_channel::stop_sample
-==============
-*/
-void omaha_channel::stop_sample()
-{
-    pause();
-}
-
-/*
-==============
 omaha_channel::resume_sample
 ==============
 */
@@ -4234,20 +4224,6 @@ U32 omaha_channel::buffer_frequency() const
         return (U32)g_sndRenderer->SoundRate((omSoundId_t)(pSfx->buffer - 1));
     }
     return 22050;
-}
-
-/*
-==============
-omaha_channel::sample_volume
-==============
-*/
-S32 omaha_channel::sample_volume()
-{
-    float base = S_OMAHA_GetBaseVolume();
-    if (base <= 0.f) {
-        return 0;
-    }
-    return (S32)((cur.gain / base) * 100);
 }
 
 /*

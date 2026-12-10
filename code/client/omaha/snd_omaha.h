@@ -155,7 +155,6 @@ public:
     virtual bool set_sfx(sfx_t *pSfx);
 
     void start_sample();
-    void stop_sample();
     void resume_sample();
     void end_sample();
 
@@ -163,7 +162,6 @@ public:
     void set_sample_playback_rate(S32 pan);
     S32  sample_playback_rate();
 
-    S32          sample_volume();
     virtual U32  sample_offset();
     U32          sample_ms_offset();
     U32          sample_loop_count();

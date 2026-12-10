@@ -194,7 +194,6 @@ typedef struct client_s {
 	qboolean  gotCP; // TTimo - additional flag to distinguish between a bad pure checksum, and no cp command at all
     netchan_t		netchan;
 	// Added in 2.0
-    netprofclient_t netprofile;
 	// TTimo
 	// queuing outgoing fragmented messages to send them properly, without udp packet bursts
 	// in case large fragmented messages are stacking up
@@ -331,7 +330,6 @@ typedef struct {
 	soundsystemsavegame_t	soundSystem;
 #endif
 	// Added in 2.0
-	netprofclient_t netprofile;
 } serverStatic_t;
 
 #define SERVER_MAXBANS	1024
@@ -383,8 +381,6 @@ extern	cvar_t	*sv_lanForceRate;
 extern	cvar_t	*sv_maplist;
 extern	cvar_t	*sv_drawentities;
 extern	cvar_t	*sv_deeptracedebug;
-extern	cvar_t	*sv_netprofile;
-extern	cvar_t	*sv_netprofileoverlay;
 extern	cvar_t	*sv_netoptimize;
 extern	cvar_t	*sv_netoptimize_vistime;
 extern	cvar_t	*sv_fatpvs;
@@ -649,10 +645,6 @@ void SV_Netchan_Transmit( client_t *client, msg_t *msg);
 int SV_Netchan_TransmitNextFragment( client_t *client );
 qboolean SV_Netchan_Process( client_t *client, msg_t *msg );
 void SV_Netchan_FreeQueue(client_t *client);
-void SV_NET_OutOfBandPrint(netprofclient_t* netprof, netadr_t adr, const char* format, ...);
-void SV_NET_UpdateClientNetProfileInfo(netprofclient_t* netprofile, int rate);
-void SV_NET_UpdateAllNetProfileInfo();
-void SV_NET_CalcTotalNetProfile(netprofclient_t* netprofile, qboolean server);
 
 #ifdef __cplusplus
 }

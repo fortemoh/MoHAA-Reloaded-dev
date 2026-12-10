@@ -21,13 +21,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 // cl_uiextras.h: the Competitive HUD's extras (Added): the zoom overlays, the status icons, the lagometer, the centre and location
-// prints, the chat's typing line, the round's end banner and the quick messages' menu
+// prints, the round's end banner and the quick messages' menu
 
 #pragma once
 
 #include "cl_uidraw.h"
 
-void UI_Extras_Init(void);
 // the zoom overlay drawn (the cgame's: 0 a scope, 1 the Kar98's, 2 the spy
 // camera's, 3 the binoculars'), faded by alpha
 void UI_DrawZoomOverlay(int type, float alpha);
@@ -41,10 +40,8 @@ void UI_DrawInstaMessage(const char *title, const char *const *lines, int count)
 // a centre print (x, y -2) or a location print (640 x 480 units, -1 centred)
 // drawn at alpha
 void UI_Extras_Print(const char *text, float alpha, int x, int y);
-// the round's end banner over the game and the chat's typing line (View3D's 2D)
+// the round's end banner over the game (View3D's 2D)
 void UI_Extras_Draw2D(void);
-// the chat's typing line is up (the chat shows its lines while it is)
-qboolean UI_Extras_Typing(void);
 // what is baked (a map's load, a new screen size); ahead: the overlays' masks begun on other threads
 void UI_Extras_PreBake(qboolean ahead);
 

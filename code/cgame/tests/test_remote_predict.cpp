@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "bg_public.h"
 #include "../remote_predict.h"
+#include "../../fgame/bg_lean.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -253,6 +254,68 @@ static void test_keys_from_velocity(void)
     }
 }
 
+// A player running forward at yaw 30, from command switchAt on (-1: never)
+// strafing right instead, 6 commands of 8 ms a server frame, fed up to snapshot
+// last; snapshots 10 to 10 + lost - 1 never come. Returns the newest record.
+static const rpRecord_t *feed_lost(rpPlayer_t *p, int switchAt, int lost, int last)
+{
+    const rpServer_t srv   = {0, 50};
+    float            st[4] = {0, 0, 0, 0};
+    int              cmd   = 0;
+
+    RP_Reset(p);
+    for (int s = 0; s <= last; s++) {
+        rpObs_t o;
+
+        for (int c = 0; c < 6; c++, cmd++) {
+            const int strafe = switchAt >= 0 && cmd >= switchAt;
+            RP_PmoveStep(st, 8, strafe ? 0 : 127, strafe ? 127 : 0, 30.0f, 264, 0);
+        }
+        if (s >= 10 && s < 10 + lost) {
+            continue;
+        }
+        memset(&o, 0, sizeof(o));
+        o.serverTime  = 20000 + s * 50;
+        o.trTime      = 10000 + cmd * 8;
+        o.origin[0]   = st[0];
+        o.origin[1]   = st[1];
+        o.velocity[0] = st[2];
+        o.velocity[1] = st[3];
+        o.yaw         = 30.0f;
+        o.runSpeed    = 264;
+        o.legs.cls    = RPL_MOVE;
+        o.legs.run    = 1;
+        o.legs.dir    = switchAt >= 0 && cmd > switchAt ? RPD_RIGHT : RPD_FWD;
+        RP_Ingest(p, &o, &srv);
+    }
+    return RP_Newest(p);
+}
+
+// A snapshot lost on the way: the next one comes two server frames later. The
+// keys are still found over that span, and the snapshot after is no change of
+// keys. Two lost in a row are not bridged.
+static void test_lost_snapshot(void)
+{
+    rpPlayer_t        p;
+    const rpRecord_t *r;
+    const int         dwell = feed_lost(&p, -1, 1, 9)->dwell;
+
+    r = feed_lost(&p, -1, 1, 11);
+    expect_true(r->trans && p.pathValid, "over one lost snapshot: the keys are found, the paths built");
+    expect_true(r->key == 7 && r->sw == 0 && r->dwell == dwell + 1, "over one lost snapshot: the run held on");
+    r = feed_lost(&p, -1, 1, 12);
+    expect_true(r->key == 7 && r->dwell == dwell + 2, "after one lost snapshot: no change of keys");
+
+    // a strafe from the 6th of the 12 commands between the two
+    r = feed_lost(&p, 66, 1, 11);
+    expect_true(r->trans && r->key == 5 && r->sw == 48, "over one lost snapshot: the strafe, from the 6th command");
+    r = feed_lost(&p, 66, 1, 12);
+    expect_true(r->key == 5 && r->dwell == 1, "after one lost snapshot: the strafe held on");
+
+    r = feed_lost(&p, -1, 2, 12);
+    expect_true(!r->trans && r->key < 0 && !p.pathValid, "two lost snapshots: not bridged");
+}
+
 static void test_reset_on_teleport(void)
 {
     rpPlayer_t p;
@@ -337,12 +400,177 @@ static void test_lead(void)
     expect_near(RP_LeadMean(&l, 50), 90 + 25, 0.01, "lead = arrival delay + half a frame");
 }
 
+// the lead from our own commands against what clicks at every moment of a
+// frame really wait: frames of frameMs, commands of 10 ms made in the first
+// frame at or after their time, uplink ms to the server, server frames of 50 ms
+static void check_click_lead(double frameMs, double uplink, double lossEvery)
+{
+    static rpClickLead_t l;
+    static double        arrival[60000]; // by command number: time it is at the server
+    static int           stamp[60000];
+    static double        made[60000];
+    int                  cmds = 1, lastCmd = 0;
+    double               prev = 0, truth = 0, weight = 0;
+    const int            total = 20000;
+    int                  serverFrame = 50, acked = 0;
+
+    RP_ClickReset(&l);
+    stamp[0]   = 0;
+    arrival[0] = 0;
+    made[0]    = 0;
+    for (double t = frameMs; t < total; t += frameMs) {
+        rpClick_t c;
+
+        // the commands due are made in this frame, with a 10 ms grid
+        while (t - stamp[cmds - 1] >= 10) {
+            stamp[cmds]   = stamp[cmds - 1] + 10;
+            made[cmds]    = t;
+            arrival[cmds] = t + uplink;
+            if (lossEvery > 0 && (int)(cmds / lossEvery) != (int)((cmds - 1) / lossEvery)) {
+                arrival[cmds] += 60; // held up
+            }
+            if (arrival[cmds] < arrival[cmds - 1]) {
+                arrival[cmds] = arrival[cmds - 1];
+            }
+            cmds++;
+        }
+        // the click read in this frame, seen from the cgame
+        memset(&c, 0, sizeof(c));
+        c.picture = (int)prev;
+        c.msec    = (int)(t) - (int)prev;
+        c.stamp   = cmds - 1 > lastCmd ? stamp[lastCmd + 1] : stamp[cmds - 1] + 10;
+        RP_ClickPush(&l, &c);
+        lastCmd = cmds - 1;
+        prev    = t;
+
+        // server frames that came by now
+        while (serverFrame + uplink <= t) {
+            while (acked + 1 < cmds && arrival[acked + 1] <= serverFrame) {
+                acked++;
+            }
+            RP_ClickAck(&l, serverFrame, stamp[acked]);
+            serverFrame += 50;
+        }
+    }
+    // the same clicks by hand: for each frame the click's command and the first
+    // server frame at or after it has arrived
+    prev    = 0;
+    lastCmd = 0;
+    int k   = 1;
+    for (double t = frameMs; t < total - 2000; t += frameMs) {
+        while (k < cmds && made[k] < t - 0.0001) {
+            k++; // made before this frame: not this frame's
+        }
+        if (t > total - 8000 && k < cmds) {
+            double S = 50.0 * ceil(arrival[k] / 50.0);
+            truth += (S - prev) * (t - prev);
+            weight += t - prev;
+        }
+        prev = t;
+    }
+    expect_true(RP_ClickMean(&l) > 0, "a lead from our own commands");
+    expect_near(RP_ClickMean(&l), truth / weight, 2.5, "the lead of our own commands is what clicks wait");
+}
+
+// snapshots lost on the way: a picture every 10 ms, its click in the command
+// 10 ms after it, server frames of 50 ms that have run the commands up to
+// 40 ms before them. A snapshot that follows the one before has five clicks,
+// which waited 90, 80, 70, 60 and 50 ms: 70. The one after `lost` lost ones
+// has theirs too, which fired a frame or more before it
+static float click_lead_with_lost(int frameMsec, int lost, int *measured)
+{
+    static rpClickLead_t l;
+    rpClick_t            c;
+    int                  picture = 1010;
+
+    RP_ClickReset(&l);
+    memset(&c, 0, sizeof(c));
+    c.msec = 10;
+    for (int s = 0; s < 40; s++) {
+        const int S = 1100 + s * 50;
+
+        for (; picture < S + 20; picture += 10) {
+            c.picture = picture;
+            c.stamp   = picture + 10;
+            RP_ClickPush(&l, &c);
+        }
+        if (s >= 20 && s < 20 + lost) {
+            continue;
+        }
+        l.frameMsec = frameMsec;
+        RP_ClickAck(&l, S, S - 40);
+    }
+    *measured = l.count;
+    return RP_ClickMean(&l);
+}
+
+static void test_click_lead_lost_snapshots(void)
+{
+    int n;
+
+    expect_near(click_lead_with_lost(50, 0, &n), 70, 0.01, "no snapshot lost: what the clicks wait");
+    expect_true(n == 40, "no snapshot lost: every one is measured");
+    // on the next one's time they would be 71.25 and 73.75
+    expect_near(click_lead_with_lost(50, 1, &n), 70, 0.01, "a lost snapshot's clicks are not timed by the next one");
+    expect_true(n == 38, "the snapshot after a lost one measures nothing");
+    expect_near(click_lead_with_lost(50, 2, &n), 70, 0.01, "two lost snapshots' clicks are not timed by the next one");
+    expect_true(n == 37, "the snapshot after two lost ones measures nothing");
+    // the server's frame unknown: as before
+    expect_near(click_lead_with_lost(0, 1, &n), 71.25, 0.01, "no server frame known: every snapshot is measured");
+    expect_true(n == 39, "no server frame known: every snapshot is measured");
+    // a server that sends one frame in two: which frame ran a command is never known
+    expect_true(click_lead_with_lost(25, 0, &n) < 0 && n == 1, "a snapshot every other server frame: only the first is measured");
+}
+
+static void test_click_lead(void)
+{
+    static rpClickLead_t l;
+    rpClick_t            c;
+
+    RP_ClickReset(&l);
+    expect_true(RP_ClickMean(&l) < 0, "no lead before any ack");
+    check_click_lead(1000.0 / 60, 70, 0);
+    check_click_lead(8, 71, 0);
+    check_click_lead(7, 73, 0);
+    check_click_lead(4, 70, 0);
+    check_click_lead(2, 72, 0);
+    check_click_lead(4, 40, 100);
+
+    // a map change: what waits from before it goes
+    RP_ClickReset(&l);
+    memset(&c, 0, sizeof(c));
+    c.msec = 4;
+    for (int i = 0; i < 50; i++) {
+        c.picture = 100000 + i * 4;
+        c.stamp   = c.picture + 5;
+        RP_ClickPush(&l, &c);
+    }
+    c.picture = 500;
+    c.stamp   = 505;
+    RP_ClickPush(&l, &c);
+    expect_true((l.head - l.tail + RP_CLICKS) % RP_CLICKS == 1, "only the new game's click waits");
+    for (int s = 0; s < 8; s++) {
+        RP_ClickAck(&l, 550 + s * 50, 505 + s * 50);
+    }
+    expect_true(l.head != l.tail || l.count > 0, "clicks of the new game are measured");
+    expect_true(l.count == 1, "one click, one snapshot of it");
+
+    // more clicks than there is room for, none acked: the oldest go
+    RP_ClickReset(&l);
+    for (int i = 0; i < RP_CLICKS * 3; i++) {
+        c.picture = 1000 + i;
+        c.stamp   = c.picture + 5;
+        RP_ClickPush(&l, &c);
+    }
+    expect_true((l.head - l.tail + RP_CLICKS) % RP_CLICKS == RP_CLICKS - 1, "a full queue keeps the newest");
+}
+
 static void test_learn(void)
 {
     rpLearn_t  l;
     rpServer_t srv = {0, 50};
-    rpAnim_t   fwd = {RPL_MOVE, RPD_FWD, 0, 1};
-    rpAnim_t   str = {RPL_MOVE, RPD_LEFT, 0, 1};
+    rpAnim_t   fwd = {RPL_MOVE, RPD_FWD, 0, 1, 0};
+    rpAnim_t   str = {RPL_MOVE, RPD_LEFT, 0, 1, 0};
 
     RP_LearnReset(&l);
     for (int i = 0; i < 8; i++) {
@@ -355,15 +583,319 @@ static void test_learn(void)
     expect_true(srv.oldCmdScale == 1, "fast strafing means the old PM_CmdScale");
 }
 
+// a takeoff animation on the ground announces the jump a server frame ahead
+static void test_jump_announced(void)
+{
+    rpPlayer_t p;
+    rpServer_t srv = {0, 50};
+    rpObs_t    o;
+    rpAnim_t   a;
+
+    RP_ClassifyAnim("smg_jump_takeoff", &a);
+    expect_true(a.cls == RPL_JUMP && a.takeoff, "a standing takeoff is one");
+    RP_ClassifyAnim("rifle_jump_run_takeoff", &a);
+    expect_true(a.cls == RPL_JUMP && a.takeoff && a.run, "a running takeoff is one");
+    RP_ClassifyAnim("smg_jump_run", &a);
+    expect_true(a.cls == RPL_JUMP && !a.takeoff, "the jump itself isn't");
+
+    RP_Reset(&p);
+    memset(&o, 0, sizeof(o));
+    o.runSpeed = 264;
+    RP_ClassifyAnim("smg_stand_idle", &o.legs);
+    o.serverTime = 1000;
+    o.trTime     = 950;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->jumpIn == 0, "standing: no jump");
+
+    RP_ClassifyAnim("smg_jump_takeoff", &o.legs);
+    o.serverTime = 1050;
+    o.trTime     = 1000;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->jumpIn == RP_JUMP_DELAY, "the takeoff animation on the ground: the jump comes a frame on");
+
+    // on a slope the ground gives some vertical speed
+    RP_Reset(&p);
+    RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+    o.velocity[0] = 250;
+    o.velocity[2] = -60;
+    o.serverTime  = 1000;
+    o.trTime      = 950;
+    RP_Ingest(&p, &o, &srv);
+    RP_ClassifyAnim("smg_jump_run_takeoff", &o.legs);
+    o.serverTime = 1050;
+    o.trTime     = 1000;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->jumpIn == RP_JUMP_DELAY, "a takeoff on a slope too");
+    o.velocity[0] = 0;
+
+    o.serverTime  = 1100;
+    o.trTime      = 1050;
+    o.velocity[2] = 299.25f;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->jumpIn == 0 && RP_Newest(&p)->air, "with its speed it is a jump under way");
+
+    // at 30 frames a second the jump comes on the second frame (66 ms)
+    srv.frameMsec = 33;
+    RP_Reset(&p);
+    o.velocity[2] = 0;
+    RP_ClassifyAnim("smg_stand_idle", &o.legs);
+    o.serverTime = 2000;
+    o.trTime     = 1950;
+    RP_Ingest(&p, &o, &srv);
+    RP_ClassifyAnim("smg_jump_takeoff", &o.legs);
+    o.serverTime = 2033;
+    o.trTime     = 1983;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->jumpIn == 66, "the first server frame from the delay on");
+}
+
+// the pose: each part runs on by the server's rule from two snapshots
+static void test_pose_lean(void)
+{
+    // AA multiplayer: 40 degrees at most, gain 10, at least 4 deg/s, recovery 15
+    const float max = 40, add = 10, speed = 4, recover = 15;
+    float       lean = -18.74f;
+
+    // the lean key held: bg_pmove's own steps (bg_lean.h)
+    for (int t = 0; t < 104; t += 8) {
+        lean = PM_LeanLeft(lean, 0.008f, max, add, speed);
+    }
+    expect_near(RP_PredictLean(0, -18.74f, 104, max, add, speed, recover), lean, 0.01, "a growing lean goes on as PM_LeanLeft");
+    expect_true(lean < -31.0f && lean > -34.0f, "about two thirds of the rest in 100 ms");
+    expect_near(RP_PredictLean(0, 18.74f, 104, max, add, speed, recover), -lean, 0.01, "and to the right");
+    expect_near(RP_PredictLean(-30, -39, 300, max, add, speed, recover), -40, 0.01, "never past the limit");
+    expect_true(RP_PredictLean(10, -5, 300, max, add, speed, recover) < -35, "through upright, on to the other side");
+
+    // let go: 15 times the lean a second
+    expect_near(RP_PredictLean(-40, -34, 100, max, add, speed, recover), -34 * pow(1 - 0.008 * 15, 12) * (1 - 0.004 * 15), 0.01, "a shrinking lean recovers");
+    expect_near(RP_PredictLean(5, 1, 300, max, add, speed, recover), 0, 1e-6, "and stops upright");
+    expect_near(RP_PredictLean(-5, -1, 300, max, add, speed, recover), 0, 1e-6, "from the left too");
+    // back to exactly upright: recovered, from either side (from the right it was
+    // taken for crossing over, and run on out to the left)
+    expect_near(RP_PredictLean(0.11f, 0, 100, max, add, speed, recover), 0, 1e-6, "back upright from the right stays upright");
+    expect_near(RP_PredictLean(-0.11f, 0, 100, max, add, speed, recover), 0, 1e-6, "back upright from the left stays upright");
+    expect_near(RP_PredictLean(6, 0, 100, max, add, speed, recover), 0, 1e-6, "a big lean back upright stays upright");
+    expect_true(RP_PredictLean(0.11f, -0.2f, 300, max, add, speed, recover) < -35, "past upright to the left goes on out");
+    expect_true(RP_PredictLean(-10, 5, 300, max, add, speed, recover) > 35, "through upright from the left, on to the other side");
+    expect_true(RP_PredictLean(0, 0.2f, 300, max, add, speed, recover) > 35, "out from upright goes on out");
+
+    // no change, no horizon, no leaning allowed
+    expect_near(RP_PredictLean(-40, -40, 150, max, add, speed, recover), -40, 1e-6, "a held lean stays");
+    expect_near(RP_PredictLean(0, 0, 150, max, add, speed, recover), 0, 1e-6, "upright stays");
+    expect_near(RP_PredictLean(0, -18, 0, max, add, speed, recover), -18, 1e-6, "no horizon, no change");
+    expect_near(RP_PredictLean(0, -18, 150, 0, add, speed, recover), -18, 1e-6, "no leaning on this server");
+}
+
+static void test_pose_blend(void)
+{
+    float out[2];
+
+    {
+        // a crossblend of 0.2 s starting: a quarter a frame
+        const rpSlot_t prev[2] = {{10, 0.3f, 1.0f}, {-1, 0, 0}};
+        const rpSlot_t cur[2]  = {{10, 0.35f, 0.75f}, {22, 0.05f, 0.25f}};
+
+        RP_PredictBlend(prev, cur, 50, 100, out);
+        expect_near(out[0], 0.25, 1e-4, "the old animation goes out at the frame's rate");
+        expect_near(out[1], 0.75, 1e-4, "and the new one comes in");
+        RP_PredictBlend(prev, cur, 50, 150, out);
+        expect_near(out[0], 0, 1e-6, "the blend ends");
+        expect_near(out[1], 1, 1e-6, "on the new one alone");
+        RP_PredictBlend(prev, cur, 50, 320, out);
+        expect_true(out[0] == 0 && out[1] == 1, "and stays there");
+        RP_PredictBlend(prev, cur, 50, 0, out);
+        expect_true(out[0] == 0.75f && out[1] == 0.25f, "nothing ahead, the snapshot's weights");
+    }
+    {
+        const rpSlot_t same[2] = {{10, 0.3f, 1.0f}, {-1, 0, 0}};
+
+        RP_PredictBlend(same, same, 50, 150, out);
+        expect_true(out[0] == 1.0f && out[1] == 0, "no blend, no change");
+    }
+    {
+        // the second slot coming in
+        const rpSlot_t prev[2] = {{22, 0.1f, 0.5f}, {10, 0.3f, 0.5f}};
+        const rpSlot_t cur[2]  = {{22, 0.15f, 0.25f}, {10, 0.35f, 0.75f}};
+
+        RP_PredictBlend(prev, cur, 50, 25, out);
+        expect_near(out[0], 0.125, 1e-4, "half a frame on, half a step");
+        expect_near(out[1], 0.875, 1e-4, "half a frame on, half a step in");
+    }
+    {
+        // the torso's animation stopping: one going out, nothing in its place
+        const rpSlot_t prev[2] = {{31, 0.5f, 0.75f}, {-1, 0, 0}};
+        const rpSlot_t cur[2]  = {{31, 0.55f, 0.5f}, {-1, 0, 0}};
+
+        RP_PredictBlend(prev, cur, 50, 50, out);
+        expect_near(out[0], 0.25, 1e-4, "a lone animation goes on out");
+        RP_PredictBlend(prev, cur, 50, 200, out);
+        expect_true(out[0] == 0 && out[1] == 0, "to nothing");
+    }
+}
+
+static void test_pose_animtime(void)
+{
+    const rpSlot_t prev = {10, 0.30f, 1.0f}, cur = {10, 0.35f, 1.0f};
+    const rpSlot_t wrapped = {10, 0.03f, 1.0f}, paused = {10, 0.30f, 1.0f}, other = {11, 0.02f, 1.0f};
+
+    expect_near(RP_PredictAnimTime(&prev, &cur, 50, 40, 0.4f, 1), 0.39, 1e-4, "an animation runs on at the server's clock");
+    expect_near(RP_PredictAnimTime(&prev, &cur, 50, 100, 0.4f, 1), 0.05, 1e-4, "one that repeats starts over");
+    expect_near(RP_PredictAnimTime(&prev, &cur, 50, 100, 0.4f, 0), 0.4, 1e-4, "one that doesn't stops at its end");
+    expect_near(RP_PredictAnimTime(&cur, &wrapped, 50, 100, 0.4f, 1), 0.13, 1e-4, "started over between the snapshots");
+    expect_near(RP_PredictAnimTime(&prev, &paused, 50, 100, 0.4f, 1), 0.30, 1e-4, "a paused one stays");
+    expect_near(RP_PredictAnimTime(&prev, &other, 50, 100, 0.4f, 1), 0.12, 1e-4, "a new animation runs at the clock");
+    expect_near(RP_PredictAnimTime(NULL, &cur, 50, 100, 0.4f, 1), 0.05, 1e-4, "nothing before it, the clock");
+    expect_near(RP_PredictAnimTime(&prev, &cur, 50, 0, 0.4f, 1), 0.35, 1e-6, "nothing ahead, the snapshot's time");
+}
+
+static void test_pose_turning(void)
+{
+    rpAnim_t left, right, fwd, idle, crouchLeft, jump;
+
+    RP_ClassifyAnim("smg_stand_run_left", &left);
+    RP_ClassifyAnim("smg_stand_run_right", &right);
+    RP_ClassifyAnim("smg_stand_run_fwd", &fwd);
+    RP_ClassifyAnim("smg_stand_idle", &idle);
+    RP_ClassifyAnim("smg_crouch_run_left", &crouchLeft);
+    RP_ClassifyAnim("smg_jump_run_takeoff", &jump);
+    expect_true(RP_LegsTurning(&left, 0.7f, &right, 0.3f), "left crossblending to right is a change of direction");
+    expect_true(RP_LegsTurning(&fwd, 0.1f, &left, 0.9f), "and forward to left");
+    expect_true(RP_LegsTurning(&crouchLeft, 0.5f, &right, 0.5f), "and one that crouches as well");
+    expect_true(!RP_LegsTurning(&left, 1.0f, &right, 0.0f), "a run alone is none");
+    expect_true(!RP_LegsTurning(&left, 0.0f, &right, 1.0f), "in either slot");
+    expect_true(!RP_LegsTurning(&left, 0.5f, &crouchLeft, 0.5f), "crouching while running on the same way is none");
+    expect_true(!RP_LegsTurning(&idle, 0.5f, &left, 0.5f), "starting to run is none");
+    expect_true(!RP_LegsTurning(&left, 0.5f, &idle, 0.5f), "nor stopping");
+    expect_true(!RP_LegsTurning(&left, 0.5f, &jump, 0.5f), "nor a jump out of a run");
+}
+
+static void test_newest_legs(void)
+{
+    // a crossblend as the server sends it: the new animation comes into the free
+    // slot, takes the weight over in four frames, then the old slot is emptied
+    const int   run = 387, other = 388;
+    int         index[2], last[2];
+    float       w[2], lastW[2];
+    int         slot;
+
+    index[0] = run; index[1] = 0; w[0] = 1.0f; w[1] = 0.0f;
+    expect_true(RP_NewestLegs(index, w, NULL, NULL, 0) == 0, "no snapshot before: the heavier slot");
+    last[0] = run; last[1] = 0; lastW[0] = 1.0f; lastW[1] = 0.0f;
+    index[1] = other; w[0] = 0.749f; w[1] = 0.251f;
+    slot = RP_NewestLegs(index, w, last, lastW, 0);
+    expect_true(slot == 1, "the slot whose animation changed");
+    last[1] = other; lastW[0] = 0.749f; lastW[1] = 0.251f;
+    w[0] = 0.502f; w[1] = 0.502f;
+    slot = RP_NewestLegs(index, w, last, lastW, slot);
+    expect_true(slot == 1, "then the one whose weight rises");
+    lastW[0] = 0.251f; lastW[1] = 0.749f;
+    index[0] = 0; w[0] = 0.0f; w[1] = 1.0f;
+    slot = RP_NewestLegs(index, w, last, lastW, slot);
+    expect_true(slot == 1, "not the slot the server just emptied");
+    last[0] = 0; lastW[0] = 0.0f; lastW[1] = 1.0f;
+    slot = RP_NewestLegs(index, w, last, lastW, slot);
+    expect_true(slot == 1, "and it stays");
+    // both change at once (snapshots lost): the rising one, else the heavier
+    index[0] = other; index[1] = run; w[0] = 0.9f; w[1] = 0.1f;
+    last[0] = run; last[1] = other; lastW[0] = 0.2f; lastW[1] = 0.8f;
+    expect_true(RP_NewestLegs(index, w, last, lastW, 1) == 0, "both changed: the one that rose");
+    // nothing changes and the kept slot has lost its weight
+    last[0] = other; last[1] = run; lastW[0] = 0.9f; lastW[1] = 0.1f;
+    expect_true(RP_NewestLegs(index, w, last, lastW, 1) == 0, "the heavier one when nothing moves");
+}
+
+static void test_pose_rhythm(void)
+{
+    rpAnim_t   left, right, fwd, idle, jump, crouchLeft;
+    rpRhythm_t r;
+
+    RP_ClassifyAnim("smg_stand_run_left", &left);
+    RP_ClassifyAnim("smg_stand_run_right", &right);
+    RP_ClassifyAnim("smg_stand_run_fwd", &fwd);
+    RP_ClassifyAnim("smg_stand_idle", &idle);
+    RP_ClassifyAnim("smg_jump_run_takeoff", &jump);
+    RP_ClassifyAnim("smg_crouch_run_left", &crouchLeft);
+
+    expect_true(RP_LegsAlone(&left, 1.0f, &right, 0.0f), "a run alone");
+    expect_true(RP_LegsAlone(&idle, 0.0f, &crouchLeft, 1.0f), "in either slot, crouched too");
+    expect_true(!RP_LegsAlone(&left, 0.5f, &right, 0.5f), "not two runs");
+    expect_true(!RP_LegsAlone(&left, 0.5f, &crouchLeft, 0.5f), "not one crouching on the same way");
+    expect_true(!RP_LegsAlone(&idle, 1.0f, &left, 0.0f), "not standing");
+    expect_true(!RP_LegsAlone(&left, 0.0f, &right, 0.0f), "not nothing");
+
+    memset(&r, 0, sizeof(r));
+    RP_RhythmObserve(&r, 1000, &idle);
+    RP_RhythmObserve(&r, 1050, &left);
+    expect_true(r.dir == RPD_LEFT && r.since == 1050 && r.hold == 0, "starting to run begins a hold, none before it");
+    expect_true(!RP_RhythmDue(&r, 5000, 190, 50), "no hold known: never due");
+    RP_RhythmObserve(&r, 1100, &left);
+    RP_RhythmObserve(&r, 1350, &right);
+    expect_true(r.dir == RPD_RIGHT && r.since == 1350 && r.hold == 300, "a switch after 300 ms");
+    RP_RhythmObserve(&r, 1400, &right);
+    expect_true(r.since == 1350 && r.hold == 300, "running on changes nothing");
+    expect_true(!RP_RhythmDue(&r, 250, 190, 50), "not due before the last hold is up");
+    expect_true(!RP_RhythmDue(&r, 300, 190, 50), "nor when it just is");
+    expect_true(RP_RhythmDue(&r, 301, 190, 50), "due once past it");
+    expect_true(RP_RhythmDue(&r, 540, 190, 50), "for as long as a switch made then could not have shown");
+    expect_true(!RP_RhythmDue(&r, 541, 190, 50), "then they are holding on");
+    expect_true(RP_RhythmDue(&r, 400, 100, 50) && !RP_RhythmDue(&r, 451, 100, 50), "a shorter lead, a shorter wait");
+    RP_RhythmObserve(&r, 2350, &left);
+    expect_true(r.hold == 1000 && r.since == 2350, "a long hold is the new rhythm");
+    expect_true(!RP_RhythmDue(&r, 600, 190, 50), "and nothing is due at the old one");
+    RP_RhythmObserve(&r, 2400, &crouchLeft);
+    expect_true(r.hold == 1000 && r.since == 2350, "crouching on the same way is no switch");
+    RP_RhythmObserve(&r, 2600, &jump);
+    expect_true(r.dir == RPD_NONE && r.hold == 0, "a jump ends the rhythm");
+    expect_true(!RP_RhythmDue(&r, 1100, 190, 50), "so nothing is due");
+    RP_RhythmObserve(&r, 3000, &right);
+    RP_RhythmObserve(&r, 3200, &idle);
+    RP_RhythmObserve(&r, 3500, &right);
+    RP_RhythmObserve(&r, 3900, &left);
+    expect_true(r.hold == 400, "stopping in between: the hold counts from the new start");
+    RP_RhythmObserve(&r, 4100, &fwd);
+    expect_true(r.dir == RPD_FWD && r.hold == 200, "any change of the legs' direction counts");
+}
+
+static void test_pose_timegap(void)
+{
+    expect_near(RP_AnimTimeGap(0.30f, 0.50f, 0.8f, 1), -0.20, 1e-5, "shown behind");
+    expect_near(RP_AnimTimeGap(0.50f, 0.30f, 0.8f, 1), 0.20, 1e-5, "shown ahead");
+    expect_near(RP_AnimTimeGap(0.75f, 0.05f, 0.8f, 1), -0.10, 1e-5, "the shorter way round one that repeats");
+    expect_near(RP_AnimTimeGap(0.05f, 0.75f, 0.8f, 1), 0.10, 1e-5, "either way");
+    expect_near(RP_AnimTimeGap(0.75f, 0.05f, 0.8f, 0), 0.70, 1e-5, "straight in one that doesn't repeat");
+    expect_near(RP_AnimTimeGap(0.30f, 0.50f, 0.0f, 1), -0.20, 1e-5, "and in one without a length");
+}
+
+static void test_pose_slot_replaced(void)
+{
+    expect_true(!RP_SlotReplaced(381, 0.8f, 381), "the same animation goes on in its slot");
+    expect_true(RP_SlotReplaced(381, 0.8f, 387), "another animation in the slot: the one drawn fades out");
+    expect_true(RP_SlotReplaced(381, 0.8f, -1), "and so it does when the slot is emptied");
+    expect_true(!RP_SlotReplaced(-1, 0.0f, 387), "a slot drawn empty has nothing to fade out");
+    expect_true(!RP_SlotReplaced(381, 0.005f, 387), "nor has one drawn all but weightless");
+}
+
 int main(void)
 {
     test_physics_matches_pmove();
     test_classify();
     test_keys_from_velocity();
+    test_lost_snapshot();
     test_reset_on_teleport();
     test_stall();
     test_lead();
+    test_click_lead();
+    test_click_lead_lost_snapshots();
     test_learn();
+    test_jump_announced();
+    test_pose_lean();
+    test_pose_blend();
+    test_pose_animtime();
+    test_newest_legs();
+    test_pose_turning();
+    test_pose_rhythm();
+    test_pose_timegap();
+    test_pose_slot_replaced();
 
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);

@@ -138,7 +138,6 @@ typedef struct {
     vec3_t worldOrigin;
     vec3_t traceOrigin;
     float radius;
-    struct mnode_s* leaves[8];
     void(*TessFunction) (unsigned char* dstColors);
     union {
         unsigned char level[4];
@@ -159,8 +158,17 @@ typedef struct spherel_s {
     int spot_light;
     float spot_radiusbydistance;
 	vec3_t spot_dir;
-    int reference_count;
+    int reference_count;	// the front end's, the main thread's (R_SphereLightEntity, R_GatherLightSources)
 } spherel_t;
+
+// how a scene's entities are lit by sphere (R_SphereSetupScene), fixed by
+// the front end for the scene and read by the back end (RB_Sphere_SetupEntity)
+typedef enum {
+	SPHERE_LIGHTING_FULLBRIGHT,	// r_light_nolight, a scene without the world, a HUD one at the origin
+	SPHERE_LIGHTING_STUDIO,		// a HUD scene lit by a studio's lights (RDF_STUDIOLIGHT)
+	SPHERE_LIGHTING_HUD,		// a HUD scene: lit by the world at the eyes
+	SPHERE_LIGHTING_WORLD		// lit by the world where each entity is
+} sphereLighting_t;
 
 typedef struct dlight_s {
 	vec3_t	origin;
@@ -185,6 +193,15 @@ typedef struct {
 	float		lodpercentage[2];
 	qboolean	sphereCalculated;
 	int			lightingSphere;
+	// its sphere lighting's sun and lights, chosen by the front end
+	// (R_SphereLights) for RB_Sphere_SetupEntity: whether the sun was traced
+	// (it is in the sun's leaves), seen and where the trace ended, and the
+	// lights that light it, in order: their indexes in tr.sLights
+	qboolean		sphereLit;
+	qboolean		sunTraced, sunVisible;
+	vec3_t			sunEnd;
+	unsigned short	sphereLights[MAX_REAL_LIGHTS];
+	int				numSphereLights;
 	int			numMorphs;		// morph weights R_AddSkelSurfaces put in skeletorMorphCache
 
 	// what tr_skin.c put in the frame data for it (RB_SkinEntity): words of
@@ -690,6 +707,10 @@ typedef struct {
 	// surfaces are drawn from them (RB_SkelMesh, tr_skin.c)
 	skelBoneCache_t		*skelBones;
 	int					*skelMorphs;
+	// how its entities are lit by sphere, and the lights the front end chose
+	// for them (backEndData's sphereLights; R_SphereSetupScene)
+	sphereLighting_t	sphereLighting;
+	qboolean			sphereLitShaders;	// r_drawspherelights without r_fastentlight
     qboolean sky_portal;
     float sky_alpha;
     vec3_t sky_origin;
@@ -2300,6 +2321,7 @@ void R_ClearSkelMeshes( void );
 int R_SkinPasses( const shader_t *shader );
 void R_SkinRegisterModel( const model_t *mod );
 void R_SkinRegisteredModels( void );
+void R_SkinBeginFrame( void );
 qboolean RB_SkinSurface( skelSurfaceGame_t *sf, int mesh, int render_count );
 void RB_SkinDraw( drawGeometry_t *geometry );
 
@@ -2403,6 +2425,9 @@ void RB_Grid_SetupEntity();
 void RB_Grid_SetupStaticModel();
 void RB_Light_Fullbright(unsigned char* colors);
 void R_Sphere_InitLights();
+void R_SphereSetupScene(trRefdef_t *rd);
+qboolean R_SphereLitSurface(const trRefdef_t *rd, const shader_t *shader, const trRefEntity_t *ent);
+void R_SphereLights(int firstDrawSurf);
 int R_GatherLightSources(const vec3_t vPos, vec3_t* pvLightPos, vec3_t* pvLightIntensity, int iMaxLights);
 
 int R_LightForPoint(vec3_t point, vec3_t ambientLight, vec3_t directedLight, vec3_t lightDir);
@@ -2507,6 +2532,7 @@ FONT
 void R_ShutdownFont();
 fontheader_t* R_LoadFont(const char* name);
 void R_LoadFontShader(fontheader_sgl_t* font);
+void R_ReloadFontShaders(void);
 void R_DrawString(fontheader_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen);
 void R_DrawFloatingString(fontheader_t* font, const char* text, const vec3_t org, const vec4_t color, float scale, int maxlen);
 float R_GetFontHeight(const fontheader_t* font);
@@ -2580,6 +2606,7 @@ SWIPE
 */
 void RB_DrawSwipeSurface(surfaceType_t* pswipe);
 void RE_SwipeBegin(float thistime, float life, qhandle_t shader);
+void RE_SwipePoint(vec3_t point1, vec3_t point2, float time);
 void RE_SwipeEnd();
 void R_AddSwipeSurfaces();
 

@@ -59,7 +59,9 @@ sprite_t *SPR_RegisterSprite(const char *name)
 static int CullSprite(const vec3_t* points) {
 	int i, j;
 
-	for (i = 0; i < backEnd.viewParms.fog.extrafrustums + 4; i++) {
+	// the side planes only: beyond the farplane a sprite is drawn in the fog
+	// color, which shows where the sky is behind it (as R_SkelOutsideView)
+	for (i = 0; i < 4; i++) {
 		for (j = 0; j < 4; j++) {
 			if (DotProduct(points[j], backEnd.viewParms.frustum[i].normal) - backEnd.viewParms.frustum[i].dist > 0.0f) {
 				break;
@@ -67,7 +69,7 @@ static int CullSprite(const vec3_t* points) {
 		}
 
 		if (j == 4) {
-			return CULL_CLIP;
+			return CULL_OUT;
 		}
 	}
 
@@ -170,7 +172,10 @@ void RB_DrawSprite( const refSprite_t *spr ) {
     points[2][2] = spr->origin[2] - up[2] - right[2];
     points[3][2] = spr->origin[2] - up[2] + right[2];
 
-	if (CullSprite(points) == CULL_OUT) {
+	// not those of the view weapon, drawn with its projection
+	// (RB_DepthHackProjection), nor those a deform moves (lightglow
+	// rebuilds the quad nearer the camera)
+	if (!(spr->renderfx & RF_DEPTHHACK) && !tess.shader->numDeforms && !r_nocull->integer && CullSprite(points) == CULL_OUT) {
 		return;
 	}
 

@@ -468,7 +468,9 @@ static void VK_PrintThreadMessages( void ) {
 	SDL_LockMutex( vk_submit.messageLock );
 	length = vk_submit.messagesLength;
 	lost = vk_submit.messagesLost;
-	text = length ? ri.Malloc( length ) : NULL;
+	// VK_Alloc, not ri.Malloc: r_smp calls this on the render thread, and
+	// the engine's allocator is the main thread's
+	text = length ? VK_Alloc( length ) : NULL;
 	if ( text ) {
 		Com_Memcpy( text, vk_submit.messages, length );
 	}
@@ -483,7 +485,7 @@ static void VK_PrintThreadMessages( void ) {
 		ri.Printf( PRINT_ALL, S_COLOR_YELLOW "Vulkan validation: %d more messages on the submit thread\n", lost );
 	}
 	if ( text ) {
-		ri.Free( text );
+		VK_Free( text );
 	}
 }
 

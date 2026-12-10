@@ -30,11 +30,6 @@ typedef struct {
 } static_media_t;
 
 //
-// cvars
-//
-extern cvar_t *sound_overlay;
-
-//
 // initialization
 //
 void CL_FillUIDef(void);
@@ -125,10 +120,6 @@ void     UI_CloseConsole(void);
 void     UI_ToggleConsole(void);
 void     UI_OpenDMConsole(int iMode);
 void     UI_CloseDMConsole(void);
-// Added: the DM console open: its mode (100 all, 200 team, else a client's
-// number + 1), its line and caret (the Competitive HUD draws them as the chat's
-// typing line); closed when it isn't the active control (its window isn't drawn)
-qboolean UI_DMConsoleState(int *mode, const char **line, int *caret);
 // Added: a scoreboard is shown
 qboolean UI_ScoreboardShown(void);
 // Added: the scoreboard's cursor (a right click while it shows): on; a key

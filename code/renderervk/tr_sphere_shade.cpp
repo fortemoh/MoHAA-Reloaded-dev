@@ -36,7 +36,7 @@ suninfo_t       s_sun;
 static vec3_t   ambientlight;
 static qboolean bEntityOverbright;
 static int      iEntityLightingMax;
-static int      light_reference_count = 0;
+static int      light_reference_count = 0; // the front end's (R_SphereLightEntity, R_GatherLightSources)
 
 const float one_half_root  = 0.70710678118654752440084436210485f;
 const float one_third_root = 0.57735026918962576450914878050196f;
@@ -586,12 +586,13 @@ void RB_Light_Real(unsigned char *colors)
 
 /*
 =============
-RB_Sphere_TraceSun
+R_Sphere_TraceSun
 
 Whether the sun is visible from a lighting origin: a trace through the
 world model, which doesn't change while a map is loaded. Most entities
 don't move from one frame to the next, so the results are kept by origin
-and sun direction (cleared by R_Sphere_InitLights at each map load).
+and sun direction (cleared by R_Sphere_InitLights at each map load). The
+front end's (see THE FRONT END'S PART)
 =============
 */
 #define SUN_TRACES 1024 // power of 2
@@ -606,7 +607,7 @@ typedef struct {
 
 static sunTrace_t s_sunTraces[SUN_TRACES];
 
-static const sunTrace_t *RB_Sphere_TraceSun(const vec3_t origin)
+static const sunTrace_t *R_Sphere_TraceSun(const vec3_t origin)
 {
     unsigned int bits[3], h;
     sunTrace_t  *st;
@@ -639,78 +640,67 @@ static const sunTrace_t *RB_Sphere_TraceSun(const vec3_t origin)
     return st;
 }
 
+/*
+=============
+RB_Sphere_Light_Sun
+
+The sun's light, as the front end found it (R_SphereLights): out of the
+sun's leaves, or seen or not
+=============
+*/
 static void RB_Sphere_Light_Sun()
 {
-    int               curleaf;
-    qboolean          hitSun;
-    vec3_t            end;
-    mnode_t          *leaf;
-    const sunTrace_t *trace;
+    qboolean             hitSun;
+    const trRefEntity_t *ent = backEnd.currentEntity;
 
-    if (!s_sun.exists) {
+    if (!s_sun.exists || !ent->sphereLit) {
         return;
     }
 
-    if (tr.world->vis && backEnd.currentSphere->leaves[0] && tr.sSunLight.leaf == (struct mnode_s *)-1) {
-        vec3_t transpos;
-        vec3_t temppos;
+    if (!ent->sunTraced) {
+        if (r_light_sun_line->integer) {
+            vec3_t transpos;
+            vec3_t temppos;
 
-        for (curleaf = 0; curleaf < 8; curleaf++) {
-            leaf = backEnd.currentSphere->leaves[curleaf];
-            if (!leaf) {
-                break;
-            }
+            VectorCopy(backEnd.currentEntity->e.origin, temppos);
+            MatrixTransformVectorRight(backEnd.currentEntity->e.axis, temppos, transpos);
 
-            if (leaf->numlights && leaf->lights[0] == &tr.sSunLight) {
-                break;
-            }
+            R_State(GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE);
+
+            float savedModelview[16];
+
+            Com_Memcpy(savedModelview, glState.modelview, sizeof(savedModelview));
+
+            RB_SetModelview(backEnd.ori.modelMatrix);
+            // Clear the depth range
+            vk_set_depth_range(0.0, 0.0);
+
+            R_EnableTexture( qfalse );
+
+            RB_ImmBegin( IMM_LINES );
+            RB_SetColor3f(0.0, 0.0, 0.0);
+            RB_ImmVertex3fv(backEnd.currentSphere->origin);
+            RB_SetColor3f(0.5, 0.5, 0.5);
+            RB_ImmVertex3fv(transpos);
+            RB_ImmEnd();
+
+            R_EnableTexture( qtrue );
+
+            // Bring the depth range back
+            vk_set_depth_range(0.0, 1.0);
+
+            RB_SetModelview(savedModelview);
         }
 
-        if (!leaf || (leaf->lights && leaf->lights[0] != &tr.sSunLight)) {
-            if (r_light_sun_line->integer) {
-                VectorMA(backEnd.currentSphere->worldOrigin, 16384.0, s_sun.direction, end);
-
-                VectorCopy(backEnd.currentEntity->e.origin, temppos);
-                MatrixTransformVectorRight(backEnd.currentEntity->e.axis, temppos, transpos);
-
-                R_State(GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE);
-
-                float savedModelview[16];
-
-                Com_Memcpy(savedModelview, glState.modelview, sizeof(savedModelview));
-
-                RB_SetModelview(backEnd.ori.modelMatrix);
-                // Clear the depth range
-                vk_set_depth_range(0.0, 0.0);
-
-                R_EnableTexture( qfalse );
-
-                RB_ImmBegin( IMM_LINES );
-                RB_SetColor3f(0.0, 0.0, 0.0);
-                RB_ImmVertex3fv(backEnd.currentSphere->origin);
-                RB_SetColor3f(0.5, 0.5, 0.5);
-                RB_ImmVertex3fv(transpos);
-                RB_ImmEnd();
-
-                R_EnableTexture( qtrue );
-
-                // Bring the depth range back
-                vk_set_depth_range(0.0, 1.0);
-
-                RB_SetModelview(savedModelview);
-            }
-
-            return;
-        }
+        return;
     }
 
-    trace  = RB_Sphere_TraceSun(backEnd.currentSphere->traceOrigin);
-    hitSun = trace->hitSun;
+    hitSun = ent->sunVisible;
     if (r_light_sun_line->integer) {
         vec3_t transpos;
         vec3_t temppos;
 
-        VectorSubtract(trace->endpos, backEnd.currentEntity->e.origin, temppos);
+        VectorSubtract(ent->sunEnd, backEnd.currentEntity->e.origin, temppos);
         MatrixTransformVectorRight(backEnd.currentEntity->e.axis, temppos, transpos);
 
         R_State(GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE);
@@ -767,38 +757,78 @@ static void RB_Sphere_Light_Sun()
     }
 }
 
-static qboolean RB_Sphere_CalculateSphereOrigin()
+/*
+=============
+R_LightingRoot
+
+The entity an entity's lighting is traced from: the one it is attached to,
+at the root (a weapon its holder's)
+=============
+*/
+static const trRefEntity_t *R_LightingRoot(const trRefdef_t *rd, const trRefEntity_t *ent)
 {
-    vec3_t        *axis;
-    vec3_t         sphereOrigin;
-    trRefEntity_t *refent;
-    trRefEntity_t *newref;
+    const trRefEntity_t *newref;
 
-    axis = backEnd.currentEntity->e.axis;
-    if (!backEnd.currentEntity->e.tiki) {
-        return qfalse;
-    }
-
-    backEnd.currentSphere->radius = backEnd.currentEntity->e.radius;
-    VectorCopy(backEnd.currentEntity->e.lightingOrigin, backEnd.currentSphere->worldOrigin);
-
-    VectorSubtract(backEnd.currentSphere->worldOrigin, backEnd.currentEntity->e.origin, sphereOrigin);
-    MatrixTransformVectorRight(axis, sphereOrigin, backEnd.currentSphere->origin);
-
-    for (refent = backEnd.currentEntity;; refent = newref) {
-        if (refent->e.parentEntity == ENTITYNUM_NONE) {
+    for (;; ent = newref) {
+        if (ent->e.parentEntity == ENTITYNUM_NONE) {
             break;
         }
 
-        newref = &backEnd.refdef.entities[refent->e.parentEntity];
-        if (refent == newref) {
+        newref = &rd->entities[ent->e.parentEntity];
+        if (ent == newref) {
             break;
         }
     }
 
-    VectorCopy(refent->e.lightingOrigin, backEnd.currentSphere->traceOrigin);
+    return ent;
+}
 
-    return qtrue;
+/*
+=============
+R_Sphere_EntityOrigins
+
+Where an entity lit by sphere is lit: its lighting origin in the world
+(worldOrigin) and in its own space (origin), and the radius around it. The
+back end's lighting (RB_Sphere_SetupGlobals) and the front end's choice of
+its lights (R_SphereLightEntity) take them from here
+=============
+*/
+static void R_Sphere_EntityOrigins(
+    const trRefdef_t *rd, const trRefEntity_t *ent, vec3_t worldOrigin, vec3_t origin, float *radius
+)
+{
+    if (rd->sphereLighting == SPHERE_LIGHTING_HUD) {
+        // at the eyes
+        VectorCopy(rd->vieworg, worldOrigin);
+        VectorClear(origin);
+        *radius = 2.0;
+    } else {
+        vec3_t sphereOrigin;
+
+        *radius = ent->e.radius;
+        VectorCopy(ent->e.lightingOrigin, worldOrigin);
+        VectorSubtract(worldOrigin, ent->e.origin, sphereOrigin);
+        MatrixTransformVectorRight(ent->e.axis, sphereOrigin, origin);
+    }
+}
+
+/*
+=============
+R_Sphere_TraceOrigin
+
+Where an entity's lines of sight to the sun and its lights are traced from:
+the lighting origin of the entity it is attached to, at the root (a weapon
+its holder's). In a HUD scene the world's origin, the original's (its HUD
+sphere's trace origin, which nothing set), kept
+=============
+*/
+static void R_Sphere_TraceOrigin(const trRefdef_t *rd, const trRefEntity_t *ent, vec3_t traceOrigin)
+{
+    if (rd->sphereLighting == SPHERE_LIGHTING_HUD) {
+        VectorClear(traceOrigin);
+    } else {
+        VectorCopy(R_LightingRoot(rd, ent)->e.lightingOrigin, traceOrigin);
+    }
 }
 
 /*
@@ -851,45 +881,27 @@ static void RB_Sphere_Studio()
     sphere->TessFunction = &RB_Light_Real;
 }
 
+// by how the front end found the scene lit (R_SphereSetupScene)
 static bool RB_Sphere_SetupGlobals()
 {
-    int i;
-
-    if ((backEnd.refdef.rdflags & RDF_NOWORLDMODEL) && !(backEnd.refdef.rdflags & RDF_HUD)) {
+    switch (backEnd.refdef.sphereLighting) {
+    case SPHERE_LIGHTING_FULLBRIGHT:
         backEnd.currentSphere->TessFunction = &RB_Light_Fullbright;
         return false;
-    }
-
-    if (backEnd.refdef.rdflags & RDF_HUD) {
-        if (backEnd.refdef.rdflags & RDF_STUDIOLIGHT) {
-            RB_Sphere_Studio();
-            return false;
-        }
-        if (!backEnd.refdef.vieworg[0] && !backEnd.refdef.vieworg[1] && !backEnd.refdef.vieworg[2]) {
-            backEnd.currentSphere->TessFunction = &RB_Light_Fullbright;
-            return false;
-        }
-
-        VectorCopy(backEnd.refdef.vieworg, backEnd.currentSphere->worldOrigin);
-        VectorClear(backEnd.currentSphere->origin);
-        backEnd.currentSphere->radius = 2.0;
-    } else if (!RB_Sphere_CalculateSphereOrigin()) {
-        backEnd.currentSphere->TessFunction = &RB_CalcLightGridColor;
-
-        if (!backEnd.currentEntity->bLightGridCalculated) {
-            RB_SetupEntityGridLighting();
-        }
-
+    case SPHERE_LIGHTING_STUDIO:
+        RB_Sphere_Studio();
         return false;
+    case SPHERE_LIGHTING_HUD:
+    case SPHERE_LIGHTING_WORLD:
+        break;
     }
 
-    light_reference_count++;
-    for (i = 0; i < 8; i++) {
-        backEnd.currentSphere->leaves[i] = 0;
-    }
-
-    R_SphereInLeafs(
-        backEnd.currentSphere->worldOrigin, backEnd.currentSphere->radius, backEnd.currentSphere->leaves, 8
+    R_Sphere_EntityOrigins(
+        &backEnd.refdef,
+        backEnd.currentEntity,
+        backEnd.currentSphere->worldOrigin,
+        backEnd.currentSphere->origin,
+        &backEnd.currentSphere->radius
     );
 
     backEnd.currentSphere->TessFunction = &RB_Light_Real;
@@ -992,196 +1004,173 @@ static void RB_Sphere_DrawDebugLine(const spherel_t *thislight, float falloff, c
     RB_SetModelview(savedModelview);
 }
 
-static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
-{
-    vec3_t lightorigin;
-    vec3_t newlight;
+/*
+=============
+R_Sphere_LightLine
+
+The line a light reaches an entity lit by sphere along, from its lighting
+origin (worldOrigin; origin in the entity's space, R_Sphere_EntityOrigins):
+the light in the entity's space (lightline), the lighting origin to it
+(newlight) and its falloff there, and for a spot light its axis in the
+entity's space (newdir) and how far along it the origin is (dot). The front
+end's choice of the entity's lights (R_Sphere_LightLights) and the back
+end's lighting with them (RB_Sphere_AddLight) take it from here
+=============
+*/
+typedef struct {
     vec3_t lightline;
+    vec3_t newlight;
     vec3_t newdir;
     float  falloff;
     float  dot;
-    float  radiusByDistance;
-    float  radiusAtDist;
-    float  sampleRadius;
-    vec3_t pointAtDist;
+} sphereLightLine_t;
 
-    radiusByDistance = thislight->spot_radiusbydistance;
+static void R_Sphere_LightLine(
+    const trRefEntity_t *ent, const vec3_t worldOrigin, const vec3_t origin, const spherel_t *light, sphereLightLine_t *r
+)
+{
+    vec3_t lightorigin;
+    float  radiusByDistance;
+
+    if (!light->spot_light) {
+        float intensity;
+
+        VectorSubtract(light->origin, ent->e.origin, lightorigin);
+        MatrixTransformVectorRight(ent->e.axis, lightorigin, r->lightline);
+        VectorSubtract(r->lightline, origin, r->newlight);
+
+        intensity  = fabs(light->intensity) * 7500.0;
+        r->falloff = 1.f / VectorLengthSquared(r->newlight) * intensity;
+        return;
+    }
+
+    radiusByDistance = light->spot_radiusbydistance;
     if (radiusByDistance < 0) {
         vec3_t proj;
         vec3_t delta;
+        float  dot;
         float  distfromcentroid;
 
-        dot =
-            -(DotProduct(backEnd.currentSphere->worldOrigin, thislight->spot_dir)
-              - DotProduct(thislight->origin, thislight->spot_dir));
-        VectorMA(thislight->origin, dot, thislight->spot_dir, proj);
-        VectorSubtract(proj, thislight->origin, delta);
+        dot = -(DotProduct(worldOrigin, light->spot_dir) - DotProduct(light->origin, light->spot_dir));
+        VectorMA(light->origin, dot, light->spot_dir, proj);
+        VectorSubtract(proj, light->origin, delta);
 
         distfromcentroid = VectorLengthSquared(delta);
         if (distfromcentroid > radiusByDistance * radiusByDistance) {
             VectorScale(delta, -radiusByDistance / sqrt(distfromcentroid), delta);
         }
 
-        VectorSubtract(thislight->origin, backEnd.currentEntity->e.origin, lightorigin);
+        VectorSubtract(light->origin, ent->e.origin, lightorigin);
         VectorAdd(lightorigin, delta, lightorigin);
     } else {
-        VectorSubtract(thislight->origin, backEnd.currentEntity->e.origin, lightorigin);
+        VectorSubtract(light->origin, ent->e.origin, lightorigin);
     }
 
-    MatrixTransformVectorRight(backEnd.currentEntity->e.axis, lightorigin, lightline);
-    VectorSubtract(lightline, backEnd.currentSphere->origin, newlight);
+    MatrixTransformVectorRight(ent->e.axis, lightorigin, r->lightline);
+    VectorSubtract(r->lightline, origin, r->newlight);
 
-    falloff = thislight->intensity * 7500.0 / VectorLengthSquared(newlight);
-    if (falloff >= 5.0) {
-        reallightinfo_t *pLight;
-        float            fMinDist;
-        float            fRadByDistSquared;
-
-        MatrixTransformVectorRight(backEnd.currentEntity->e.axis, thislight->spot_dir, newdir);
-        dot = -DotProduct(newlight, newdir);
-        if (dot > 0) {
-            fMinDist = sqrt(
-                Square(newlight[0] + newdir[0] * dot) + Square(newlight[1] + newdir[1] * dot)
-                + Square(newlight[2] + newdir[2] * dot)
-            );
-
-            if (fMinDist < radiusByDistance * dot && backEnd.currentSphere->numRealLights < MAX_REAL_LIGHTS) {
-                pLight = &backEnd.currentSphere->light[backEnd.currentSphere->numRealLights];
-
-                pLight->eType = LIGHT_SPOT;
-                VectorScale(thislight->color, thislight->intensity * 7500.0 * tr.overbrightMult, pLight->color);
-                pLight->fDist = VectorLength(newlight);
-                pLight->fIntensity =
-                    (thislight->color[0] * 0.299f + thislight->color[1] * 0.587f + thislight->color[2] * 0.114f)
-                    * (thislight->intensity * 7500.0 * tr.overbrightMult);
-
-                sampleRadius = pLight->fDist - backEnd.currentSphere->radius;
-                if (sampleRadius > 0) {
-                    pLight->fIntensity /= (sampleRadius * sampleRadius);
-                }
-
-                VectorCopy(lightline, pLight->vOrigin);
-                VectorNegate(newdir, pLight->vDirection);
-                fRadByDistSquared  = radiusByDistance * radiusByDistance;
-                pLight->fSpotConst = fRadByDistSquared + 1.0;
-                pLight->fSpotScale = 1.0 / (fRadByDistSquared * 0.19);
-                pLight->fSpotSlope = radiusByDistance;
-
-                backEnd.currentSphere->numRealLights++;
-            }
-
-            RB_Sphere_DrawDebugLine(thislight, falloff, lightline);
-        }
-    }
+    r->falloff = light->intensity * 7500.0 / VectorLengthSquared(r->newlight);
+    MatrixTransformVectorRight(ent->e.axis, light->spot_dir, r->newdir);
+    r->dot = -DotProduct(r->newlight, r->newdir);
 }
 
+/*
+=============
+R_Sphere_LightLights
+
+Whether a light lights the entity along its line (R_Sphere_LightLine), as
+the back end always took it: a point light from a falloff of 5, a spot light
+from there when the lighting origin is in front of it and in its cone
+=============
+*/
+static qboolean R_Sphere_LightLights(const spherel_t *light, const sphereLightLine_t *r)
+{
+    float fMinDist;
+
+    if (!(r->falloff >= 5.0)) {
+        return qfalse;
+    }
+    if (!light->spot_light) {
+        return qtrue;
+    }
+    if (!(r->dot > 0)) {
+        return qfalse;
+    }
+
+    fMinDist = sqrt(
+        Square(r->newlight[0] + r->newdir[0] * r->dot) + Square(r->newlight[1] + r->newdir[1] * r->dot)
+        + Square(r->newlight[2] + r->newdir[2] * r->dot)
+    );
+    return fMinDist < light->spot_radiusbydistance * r->dot ? qtrue : qfalse;
+}
+
+// a light the front end chose for the entity (R_SphereLights): one that
+// lights it and that it sees, and that it has room for after the sun's
 static void RB_Sphere_AddLight(const spherel_t *thislight)
 {
-    vec3_t lightorigin;
-    vec3_t newlight;
-    vec3_t lightline;
-    float  intensity;
-    float  falloff;
+    sphereor_t       *sphere = backEnd.currentSphere;
+    reallightinfo_t  *pLight;
+    sphereLightLine_t r;
 
-    if (thislight->intensity > 0 && (backEnd.currentEntity->e.renderfx & RF_INVISIBLE)) {
-        return;
-    }
+    R_Sphere_LightLine(backEnd.currentEntity, sphere->worldOrigin, sphere->origin, thislight, &r);
+    RB_Sphere_DrawDebugLine(thislight, r.falloff, r.lightline);
 
-    if (thislight->intensity < 0 && !(backEnd.currentEntity->e.renderfx & RF_INVISIBLE)) {
-        return;
-    }
-
-    if (thislight->needs_trace) {
-        trace_t trace;
-        ri.CM_BoxTrace(
-            &trace,
-            backEnd.currentSphere->traceOrigin,
-            thislight->origin,
-            vec3_origin,
-            vec3_origin,
-            0,
-            CONTENTS_SOLID,
-            0
-        );
-
-        if (trace.fraction < 1) {
-            return;
-        }
-    }
+    assert(sphere->numRealLights < MAX_REAL_LIGHTS);
+    pLight = &sphere->light[sphere->numRealLights++];
 
     if (!thislight->spot_light) {
-        reallightinfo_t *pLight;
-        float            fDist;
-        float            fRadius;
+        float fDist;
+        float fRadius;
 
-        VectorSubtract(thislight->origin, backEnd.currentEntity->e.origin, lightorigin);
-        MatrixTransformVectorRight(backEnd.currentEntity->e.axis, lightorigin, lightline);
-        VectorSubtract(lightline, backEnd.currentSphere->origin, newlight);
+        fDist = VectorLength(r.newlight);
+        VectorScale(thislight->color, r.falloff * tr.overbrightMult * r_entlight_scale->value * fDist, pLight->color);
 
-        intensity = fabs(thislight->intensity) * 7500.0;
-        falloff   = 1.f / VectorLengthSquared(newlight) * intensity;
-        if (falloff >= 5.0) {
-            RB_Sphere_DrawDebugLine(thislight, falloff, lightline);
+        VectorCopy(r.lightline, pLight->vOrigin);
+        pLight->fDist      = fDist;
+        pLight->eType      = LIGHT_POINT;
+        pLight->fIntensity = pLight->color[0] * 0.299f + pLight->color[1] * 0.587f + pLight->color[2] * 0.114f;
 
-            if (backEnd.currentSphere->numRealLights < MAX_REAL_LIGHTS) {
-                pLight = &backEnd.currentSphere->light[backEnd.currentSphere->numRealLights];
-
-                fDist = VectorLength(newlight);
-                VectorScale(
-                    thislight->color, falloff * tr.overbrightMult * r_entlight_scale->value * fDist, pLight->color
-                );
-
-                VectorCopy(lightline, pLight->vOrigin);
-                pLight->fDist      = fDist;
-                pLight->eType      = LIGHT_POINT;
-                pLight->fIntensity = pLight->color[0] * 0.299f + pLight->color[1] * 0.587f + pLight->color[2] * 0.114f;
-
-                fRadius = fDist - backEnd.currentSphere->radius;
-                if (fRadius > 0) {
-                    pLight->fIntensity /= fRadius;
-                }
-
-                backEnd.currentSphere->numRealLights++;
-            }
+        fRadius = fDist - sphere->radius;
+        if (fRadius > 0) {
+            pLight->fIntensity /= fRadius;
         }
     } else {
-        RB_Sphere_AddSpotLight(thislight);
+        float radiusByDistance = thislight->spot_radiusbydistance;
+        float sampleRadius;
+        float fRadByDistSquared;
+
+        pLight->eType = LIGHT_SPOT;
+        VectorScale(thislight->color, thislight->intensity * 7500.0 * tr.overbrightMult, pLight->color);
+        pLight->fDist      = VectorLength(r.newlight);
+        pLight->fIntensity = (thislight->color[0] * 0.299f + thislight->color[1] * 0.587f + thislight->color[2] * 0.114f)
+                           * (thislight->intensity * 7500.0 * tr.overbrightMult);
+
+        sampleRadius = pLight->fDist - sphere->radius;
+        if (sampleRadius > 0) {
+            pLight->fIntensity /= (sampleRadius * sampleRadius);
+        }
+
+        VectorCopy(r.lightline, pLight->vOrigin);
+        VectorNegate(r.newdir, pLight->vDirection);
+        fRadByDistSquared  = radiusByDistance * radiusByDistance;
+        pLight->fSpotConst = fRadByDistSquared + 1.0;
+        pLight->fSpotScale = 1.0 / (fRadByDistSquared * 0.19);
+        pLight->fSpotSlope = radiusByDistance;
     }
 }
 
+// the lights the front end chose for the entity, in their order (R_SphereLights)
 static void RB_Sphere_BuildStaticLights()
 {
-    int      i;
-    int      curleaf;
-    mnode_t *leaf;
+    const trRefEntity_t *ent = backEnd.currentEntity;
+    int                  i;
 
-    if (tr.world->vis) {
-        int cntarea;
+    if (!ent->sphereLit) {
+        return;
+    }
 
-        for (curleaf = 0; curleaf < 8; curleaf++) {
-            leaf = backEnd.currentSphere->leaves[curleaf];
-            if (!leaf) {
-                break;
-            }
-
-            cntarea = leaf->numlights;
-
-            if (cntarea) {
-                for (i = (leaf->lights[0] == &tr.sSunLight ? 1 : 0); i < cntarea; i++) {
-                    spherel_t *pLight = leaf->lights[i];
-                    byte       mask   = backEnd.refdef.areamask[pLight->leaf->area >> 3];
-
-                    if (!(mask & (1 << (pLight->leaf->area & 7))) && pLight->reference_count != light_reference_count) {
-                        RB_Sphere_AddLight(pLight);
-                        pLight->reference_count = light_reference_count;
-                    }
-                }
-            }
-        }
-    } else {
-        for (i = 0; i < tr.numSLights; i++) {
-            RB_Sphere_AddLight(&tr.sLights[i]);
-        }
+    for (i = 0; i < ent->numSphereLights; i++) {
+        RB_Sphere_AddLight(&tr.sLights[ent->sphereLights[i]]);
     }
 }
 
@@ -1209,7 +1198,7 @@ void RB_Sphere_BuildDLights()
         }
 
         VectorSubtract(backEnd.refdef.dlights[i].origin, backEnd.currentEntity->e.origin, lightorigin);
-        scale  = r_entlight_scale->value * tr.overbrightMult * 7500.0 * backEnd.refdef.dlights[i].radius / length;
+        scale  = r_entlight_scale->value * tr.overbrightMult * 7500.0 * backEnd.refdef.dlights[i].radius / Q_max(length, 1.0f);
         pLight = &pSphere->light[pSphere->numRealLights];
         pLight->color[0] = scale * backEnd.refdef.dlights[i].color[0];
         pLight->color[1] = scale * backEnd.refdef.dlights[i].color[1];
@@ -1230,9 +1219,7 @@ void RB_Sphere_BuildDLights()
 
 void RB_Sphere_SetupEntity()
 {
-    if (r_light_nolight->integer) {
-        backEnd.currentSphere->TessFunction = &RB_Light_Fullbright;
-    } else if (RB_Sphere_SetupGlobals() && RB_Sphere_ResetPointColors()) {
+    if (RB_Sphere_SetupGlobals() && RB_Sphere_ResetPointColors()) {
         backEnd.currentSphere->numRealLights = 0;
         RB_Sphere_Light_Sun();
         RB_Sphere_BuildStaticLights();
@@ -1242,23 +1229,258 @@ void RB_Sphere_SetupEntity()
     }
 }
 
-void RB_Grid_SetupEntity()
+/*
+====================================================================
+
+THE FRONT END'S PART
+
+Which lights light each entity by sphere is chosen here, on the main
+thread, as the view's draw surfaces are made (R_RenderView): the sun when it
+is in the sun's leaves, and the lights of the leaves around it that light
+it, those that need it seen with a trace. Here because of the traces:
+CM_BoxTrace keeps its counters in the clipmap, which the game traces with on
+the main thread, and r_smp runs the back end on the render thread. The back
+end lights the entity with them (RB_Sphere_SetupEntity), and both go by how
+the scene is lit as the front end fixed it with the scene
+
+====================================================================
+*/
+
+/*
+=================
+R_SphereSetupScene
+
+How a scene's entities are lit by sphere (RE_RenderScene): which of them
+are, how and with which lights is decided once, so the front end's choice
+of their lights and the back end's lighting with them see the same
+=================
+*/
+void R_SphereSetupScene(trRefdef_t *rd)
 {
-    trRefEntity_t *refent;
-    trRefEntity_t *newref;
+    rd->sphereLitShaders = r_drawspherelights->integer && !r_fastentlight->integer ? qtrue : qfalse;
 
-    for (refent = backEnd.currentEntity;; refent = newref) {
-        if (refent->e.parentEntity == ENTITYNUM_NONE) {
-            break;
-        }
+    if (r_light_nolight->integer || ((rd->rdflags & RDF_NOWORLDMODEL) && !(rd->rdflags & RDF_HUD))) {
+        rd->sphereLighting = SPHERE_LIGHTING_FULLBRIGHT;
+    } else if (!(rd->rdflags & RDF_HUD)) {
+        rd->sphereLighting = SPHERE_LIGHTING_WORLD;
+    } else if (rd->rdflags & RDF_STUDIOLIGHT) {
+        rd->sphereLighting = SPHERE_LIGHTING_STUDIO;
+    } else if (!tr.world || (!rd->vieworg[0] && !rd->vieworg[1] && !rd->vieworg[2])) {
+        rd->sphereLighting = SPHERE_LIGHTING_FULLBRIGHT;
+    } else {
+        rd->sphereLighting = SPHERE_LIGHTING_HUD;
+    }
+}
 
-        newref = &backEnd.refdef.entities[refent->e.parentEntity];
-        if (refent == newref) {
-            break;
+/*
+=================
+R_SphereLitSurface
+
+Whether a surface of an entity is lit by sphere in the scene
+(RB_RenderDrawSurfList): else by the light grid, or not lit
+=================
+*/
+qboolean R_SphereLitSurface(const trRefdef_t *rd, const shader_t *shader, const trRefEntity_t *ent)
+{
+    return ent->e.tiki && rd->sphereLitShaders && shader->needsLSpherical && !shader->needsLGrid ? qtrue : qfalse;
+}
+
+// a light by its index in tr.sLights in an entity's lights (trRefEntity_t
+// sphereLights)
+static_assert(ARRAY_LEN(tr.sLights) <= 0x10000, "a light's index is an unsigned short");
+
+/*
+=================
+R_SphereAddLight
+
+A light of the entity's leaves: after its others when it lights the entity
+(a negative light lights the invisible ones only; R_Sphere_LightLights) and,
+when it needs a trace, is seen from where the entity's lighting is traced
+from. The trace last: a light that doesn't light the entity takes none. The
+back end takes MAX_REAL_LIGHTS at most, the sun first when the entity sees
+it, so no more are chosen
+=================
+*/
+
+static void R_SphereAddLight(
+    trRefEntity_t   *ent,
+    const vec3_t     worldOrigin,
+    const vec3_t     origin,
+    const vec3_t     traceOrigin,
+    const spherel_t *light
+)
+{
+    sphereLightLine_t r;
+
+    if (ent->numSphereLights == MAX_REAL_LIGHTS - (ent->sunVisible ? 1 : 0)) {
+        return;
+    }
+    if (light->intensity > 0 && (ent->e.renderfx & RF_INVISIBLE)) {
+        return;
+    }
+    if (light->intensity < 0 && !(ent->e.renderfx & RF_INVISIBLE)) {
+        return;
+    }
+    R_Sphere_LightLine(ent, worldOrigin, origin, light, &r);
+    if (!R_Sphere_LightLights(light, &r)) {
+        return;
+    }
+    if (light->needs_trace) {
+        trace_t trace;
+
+        ri.CM_BoxTrace(&trace, traceOrigin, light->origin, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, 0);
+        if (trace.fraction < 1) {
+            return;
         }
     }
 
-    VectorCopy(refent->e.lightingOrigin, backEnd.currentSphere->traceOrigin);
+    ent->sphereLights[ent->numSphereLights++] = (unsigned short)(light - tr.sLights);
+}
+
+/*
+=================
+R_SphereLightEntity
+
+An entity's sun and lights, from where the back end lights it
+(R_Sphere_EntityOrigins): the sun when the entity is in the sun's leaves,
+traced; the lights of the leaves around its lighting origin (all of them
+in a map without vis) in the areas the view sees, each once
+=================
+*/
+static void R_SphereLightEntity(trRefdef_t *rd, trRefEntity_t *ent)
+{
+    mnode_t *leaves[8];
+    vec3_t   worldOrigin, origin, traceOrigin;
+    float    radius;
+    int      i, j;
+
+    ent->sphereLit        = qtrue;
+    ent->sunTraced        = qfalse;
+    ent->sunVisible       = qfalse;
+    ent->numSphereLights  = 0;
+    VectorClear(ent->sunEnd);
+
+    R_Sphere_EntityOrigins(rd, ent, worldOrigin, origin, &radius);
+    R_Sphere_TraceOrigin(rd, ent, traceOrigin);
+
+    Com_Memset(leaves, 0, sizeof(leaves));
+    if (tr.world->vis) {
+        R_SphereInLeafs(worldOrigin, radius, leaves, ARRAY_LEN(leaves));
+    }
+
+    if (s_sun.exists) {
+        qboolean inSun = qtrue;
+
+        // a sun in some leaves only (in their lights, first): the entity
+        // has to be in one of them
+        if (leaves[0] && tr.sSunLight.leaf == (mnode_t *)-1) {
+            const mnode_t *leaf = NULL;
+
+            for (i = 0; i < (int)ARRAY_LEN(leaves); i++) {
+                leaf = leaves[i];
+                if (!leaf) {
+                    break;
+                }
+
+                if (leaf->numlights && leaf->lights[0] == &tr.sSunLight) {
+                    break;
+                }
+            }
+
+            if (!leaf || !leaf->numlights || leaf->lights[0] != &tr.sSunLight) {
+                inSun = qfalse;
+            }
+        }
+
+        if (inSun) {
+            const sunTrace_t *st = R_Sphere_TraceSun(traceOrigin);
+
+            ent->sunTraced  = qtrue;
+            ent->sunVisible = st->hitSun;
+            VectorCopy(st->endpos, ent->sunEnd);
+        }
+    }
+
+    if (tr.world->vis) {
+        // each once: a light can be in several of the leaves
+        light_reference_count++;
+
+        for (i = 0; i < (int)ARRAY_LEN(leaves) && leaves[i]; i++) {
+            const mnode_t *leaf = leaves[i];
+
+            if (!leaf->numlights) {
+                continue;
+            }
+
+            for (j = (leaf->lights[0] == &tr.sSunLight ? 1 : 0); j < leaf->numlights; j++) {
+                spherel_t *light = leaf->lights[j];
+                byte       mask  = rd->areamask[light->leaf->area >> 3];
+
+                if (!(mask & (1 << (light->leaf->area & 7))) && light->reference_count != light_reference_count) {
+                    R_SphereAddLight(ent, worldOrigin, origin, traceOrigin, light);
+                    light->reference_count = light_reference_count;
+                }
+            }
+        }
+    } else {
+        for (i = 0; i < tr.numSLights; i++) {
+            R_SphereAddLight(ent, worldOrigin, origin, traceOrigin, &tr.sLights[i]);
+        }
+    }
+}
+
+/*
+=================
+R_SphereLights
+
+The sun and lights of the entities the view being built lights by sphere
+(R_RenderView: its draw surfaces from firstDrawSurf), once an entity a
+scene, for the back end (RB_Sphere_SetupEntity)
+=================
+*/
+void R_SphereLights(int firstDrawSurf)
+{
+    trRefdef_t *rd = &tr.refdef;
+    int         numDrawSurfs;
+    int         i;
+
+    // the other kinds of lighting take no lights
+    if (rd->sphereLighting != SPHERE_LIGHTING_WORLD && rd->sphereLighting != SPHERE_LIGHTING_HUD) {
+        return;
+    }
+    if (!rd->sphereLitShaders) {
+        return;
+    }
+
+    // the surfaces that were kept: past MAX_DRAWSURFS, R_AddDrawSurf counts
+    // on but wraps around (R_SortDrawSurfs)
+    numDrawSurfs = rd->numDrawSurfs < MAX_DRAWSURFS ? rd->numDrawSurfs : MAX_DRAWSURFS;
+    for (i = firstDrawSurf; i < numDrawSurfs; i++) {
+        shader_t      *shader;
+        int            entityNum;
+        int            dlightMap;
+        qboolean       bStaticModel;
+        trRefEntity_t *ent;
+
+        R_DecomposeSort(rd->drawSurfs[i].sort, &entityNum, &shader, &dlightMap, &bStaticModel);
+        if (bStaticModel || entityNum >= rd->num_entities) {
+            continue;
+        }
+
+        ent = &rd->entities[entityNum];
+        if (ent->sphereLit || !R_SphereLitSurface(rd, shader, ent)) {
+            continue;
+        }
+
+        R_SphereLightEntity(rd, ent);
+    }
+}
+
+void RB_Grid_SetupEntity()
+{
+    VectorCopy(
+        R_LightingRoot(&backEnd.refdef, backEnd.currentEntity)->e.lightingOrigin, backEnd.currentSphere->traceOrigin
+    );
     RB_SetupEntityGridLighting();
 }
 
@@ -1502,7 +1724,9 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
             for (i = (leaf->lights[0] == &tr.sSunLight ? 1 : 0); i < leaf->numlights; i++) {
                 pCurrLight = leaf->lights[i];
                 if (pCurrLight->leaf != (mnode_t *)-1) {
-                    byte mask = backEnd.refdef.areamask[pCurrLight->leaf->area >> 3];
+                    // the front end's: the last scene with the world's (the back
+                    // end's refdef is the render thread's with r_smp)
+                    byte mask = tr.refdef.areamask[pCurrLight->leaf->area >> 3];
 
                     if (!(mask & (1 << (pCurrLight->leaf->area & 7)))
                         && pCurrLight->reference_count != light_reference_count) {
@@ -1528,7 +1752,7 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
     iLightCount = 0;
 
     if (s_sun.exists) {
-        if (leaf && leaf->lights[0] == &tr.sSunLight) {
+        if (leaf && leaf->numlights && leaf->lights[0] == &tr.sSunLight) {
             VectorMA(vPos, 16384.0, s_sun.direction, vEnd);
             ri.CM_BoxTrace(&trace, vPos, vEnd, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, 0);
 
@@ -1544,8 +1768,7 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
 
     pLightsCurr = pLightsHead;
 
-    for (; iLightCount < iMaxLights && iLightCount < MAX_GATHERED_LIGHTS && pLightsCurr->pLight;
-         iLightCount++, pLightsCurr = pLightsCurr->pNext) {
+    for (; iLightCount < iMaxLights && iLightCount < MAX_GATHERED_LIGHTS && pLightsCurr->pLight; iLightCount++) {
         VectorCopy(pLightsCurr->pLight->origin, pvLightPos[iLightCount]);
         vDelta[0] = pLightsCurr->fIntensity / 200.0 * pLightsCurr->pLight->color[0];
         vDelta[1] = pLightsCurr->fIntensity / 200.0 * pLightsCurr->pLight->color[1];

@@ -334,6 +334,10 @@ static void ProjectDlightTexture( void ) {
 		return;
 	}
 
+	// drawn without a version: each light's hit indexes are new in the same
+	// array (drawGeometry_t::version)
+	RB_SetVertexArray( tess.xyz[0], 16 );	// padded for SIMD
+
 #if idppc_altivec
 	// There has to be a better way to do this so that floatColor 
 	// and/or modulate are already 16-byte aligned.

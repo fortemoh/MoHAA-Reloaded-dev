@@ -99,8 +99,11 @@ float Luma( vec3 c ) {
 }
 
 // the history at uv: Catmull-Rom, its 4 x 4 taps in 5 bilinear ones (the
-// corners left out)
-vec3 SampleHistory( vec2 uv, vec2 size ) {
+// corners left out). The taps stay between lo and hi, the views' first and
+// last texel centers: outside them the history holds nothing this pass wrote,
+// so their edge repeats there, as the tile's does (with the whole target, the
+// sampler's)
+vec3 SampleHistory( vec2 uv, vec2 size, vec2 lo, vec2 hi ) {
 	vec2 pos = uv * size;
 	vec2 t1 = floor( pos - 0.5 ) + 0.5;
 	vec2 f = pos - t1;
@@ -109,9 +112,9 @@ vec3 SampleHistory( vec2 uv, vec2 size ) {
 	vec2 w2 = f * ( 0.5 + f * ( 2.0 - 1.5 * f ) );
 	vec2 w3 = f * f * ( -0.5 + 0.5 * f );
 	vec2 w12 = w1 + w2;
-	vec2 p0 = ( t1 - 1.0 ) / size;
-	vec2 p3 = ( t1 + 2.0 ) / size;
-	vec2 p12 = ( t1 + w2 / w12 ) / size;
+	vec2 p0 = clamp( t1 - 1.0, lo, hi ) / size;
+	vec2 p3 = clamp( t1 + 2.0, lo, hi ) / size;
+	vec2 p12 = clamp( t1 + w2 / w12, lo, hi ) / size;
 	float wa = w12.x * w0.y, wb = w0.x * w12.y, wc = w12.x * w12.y, wd = w3.x * w12.y, we = w12.x * w3.y;
 	vec3 c = textureLod( u_history, vec2( p12.x, p0.y ), 0.0 ).rgb * wa
 		+ textureLod( u_history, vec2( p0.x, p12.y ), 0.0 ).rgb * wb
@@ -273,7 +276,7 @@ void main() {
 	vec2 ht = prevPixel - 0.5;
 	vec2 htr = round( ht );
 	vec3 sampled = all( lessThan( abs( ht - htr ), vec2( 1.0 / 1024.0 ) ) ) ? texelFetch( u_history, ivec2( htr ), 0 ).rgb
-		: SampleHistory( prevPixel / size, size );
+		: SampleHistory( prevPixel / size, size, vec2( lo ) + 0.5, vec2( hi ) + 0.5 );
 	vec3 history = FromYCoCg( ClipToBox( boxLo, boxHi, ToYCoCg( sampled ) ) );
 
 	// less history the faster it moves: resampling it blurs

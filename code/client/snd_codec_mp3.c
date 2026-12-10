@@ -570,8 +570,14 @@ snd_stream_t* S_MP3_CodecOpenStream(const char* filename)
 
     // Open the stream
     stream = S_CodecUtilOpen(filename, &mp3_codec);
-    if (!stream || stream->length <= 0)
+    if (!stream)
         return NULL;
+    if (stream->length <= 0)
+    {
+        // an empty file: closed (its handle and the stream given back)
+        S_CodecUtilClose(&stream);
+        return NULL;
+    }
 
     // We have to scan through the MP3 to determine the important mp3 info.
     if (S_MP3_Scanfile(stream) < 0)

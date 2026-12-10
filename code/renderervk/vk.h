@@ -56,7 +56,7 @@ PLATFORM WINDOW (sdl/sdl_vkimp.c)
 
 void		VKimp_Init( void );			// create the window and fill glConfig video fields
 void		VKimp_Shutdown( void );		// destroy the window
-void		VKimp_EndFrame( void );		// handle window changes (fullscreen toggle) after presenting
+void		VKimp_EndFrame( void );		// the window's part of the frame's end, on the main thread (RE_EndFrame)
 
 // appended to the errors of a system without Vulkan (no loader, driver or
 // device, no window with a Vulkan surface)
@@ -646,6 +646,9 @@ void		vk_sdr_frame( void );
 // r_hdrOutputActive, and r_hdrOutputTest refused, set on the front end
 // (RE_BeginFrame; vk_output.c)
 void		vk_output_publish( void );
+// the window's size as the render thread reads it, read from SDL on the
+// main thread (RE_BeginFrame, before the first swapchain; vk_instance.c)
+void		vk_update_window( void );
 
 // Depth and stencil reads (vk_read_pixels with READ_DEPTH_FLOAT or
 // READ_STENCIL8, vk_queue_depth_reads) need a depth buffer that some

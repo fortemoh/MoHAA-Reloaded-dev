@@ -50,15 +50,14 @@ typedef struct {
     int                      mesh;
 } skelMeshEntry_t;
 
-static skelMeshEntry_t *skelMeshTable;
-static int              skelMeshTableUsed;
+// static, not allocated at its first use: that is RB_SkelMesh's, on the
+// render thread with r_smp, and the engine's allocator is the main thread's
+static skelMeshEntry_t skelMeshTable[SKEL_MESH_TABLE_SIZE];
+static int             skelMeshTableUsed;
 
 void R_ClearSkelMeshes(void)
 {
-    if (skelMeshTable) {
-        ri.Free(skelMeshTable);
-        skelMeshTable = NULL;
-    }
+    Com_Memset(skelMeshTable, 0, sizeof(skelMeshTable));
     skelMeshTableUsed = 0;
 }
 
@@ -66,11 +65,6 @@ void R_ClearSkelMeshes(void)
 static skelMeshEntry_t *R_SkelMeshEntry(const dtiki_t *tiki, const skelSurfaceGame_t *sf)
 {
     unsigned int i;
-
-    if (!skelMeshTable) {
-        skelMeshTable = (skelMeshEntry_t *)ri.Malloc(sizeof(skelMeshEntry_t) * SKEL_MESH_TABLE_SIZE);
-        Com_Memset(skelMeshTable, 0, sizeof(skelMeshEntry_t) * SKEL_MESH_TABLE_SIZE);
-    }
 
     i = (unsigned int)((((uintptr_t)sf ^ (uintptr_t)tiki) >> 4) * 2654435761u) & (SKEL_MESH_TABLE_SIZE - 1);
     while (skelMeshTable[i].sf && (skelMeshTable[i].sf != sf || skelMeshTable[i].tiki != tiki)) {
@@ -289,7 +283,7 @@ static qhandle_t R_RegisterModelInternal(const char *name, qboolean bBeginTiki, 
             if (mod->d.tiki) {
                 mod->type = MOD_TIKI;
                 R_RegisterShaders(mod);
-                // its skin data now, not at its first draw
+                // its skin data now: the back end only finds it
                 R_SkinRegisterModel(mod);
 
                 if (bBeginTiki) {

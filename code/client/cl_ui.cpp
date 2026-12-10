@@ -69,13 +69,10 @@ cvar_t        *ui_gotmedal;
 cvar_t        *ui_success;
 cvar_t        *ui_failed;
 cvar_t        *ui_drawcoords;
-cvar_t        *ui_consoleposition;
 cvar_t        *ui_console;
 // Added: the lines the ~ console keeps
 static cvar_t *con_scrollback;
-cvar_t        *ui_newvidmode;
 cvar_t        *ui_debugload;
-cvar_t        *sound_overlay;
 
 static char          server_mapname[64];
 static Menu         *scoreboard_menu;
@@ -139,31 +136,15 @@ static void ConsoleCommandHandler(const char *txt)
 /*
 ====================
 getDefaultConsoleRectangle
+
+Changed: the console windows' frames are their defaults alone (stock's
+ui_saveconsolepos kept the ~ console's in ui_consoleposition, read back
+less the screen's size: all three off the screen)
 ====================
 */
 static UIRect2D getDefaultConsoleRectangle(void)
 {
-    float    f[4];
-    int      i;
-    UIRect2D rect;
-
-    if (sscanf(ui_consoleposition->string, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
-        for (i = 0; i < 4; i++) {
-            f[i] = floor(f[i]);
-        }
-
-        rect.pos.x       = f[0] - uid.vidWidth;
-        rect.pos.y       = f[1] - uid.vidHeight;
-        rect.size.width  = f[2] + 50.0;
-        rect.size.height = f[3] + 50.0;
-    } else {
-        rect.pos.x       = 25.0;
-        rect.pos.y       = 25.0;
-        rect.size.width  = (uid.vidWidth - 50);
-        rect.size.height = (uid.vidHeight / 2);
-    }
-
-    return rect;
+    return UIRect2D(25, 25, uid.vidWidth - 50, uid.vidHeight / 2);
 }
 
 class DMConsoleHider : public Listener
@@ -177,7 +158,6 @@ public:
 
 CLASS_DECLARATION(Listener, DMConsoleHider, NULL) {
     {&UIFloatingWindow::W_ClosePressed, &DMConsoleHider::HideDMConsole},
-    {&W_Deactivated,                    &DMConsoleHider::HideDMConsole},
     {&W_Destroyed,                      &DMConsoleHider::DeadDMConsole},
     {NULL,                              NULL                          }
 };
@@ -247,66 +227,29 @@ static void UI_CompleteLine(char *line, int size)
 
 /*
 ====================
-getDefaultConsoleRectangle
+getDefaultDMConsoleRectangle
 ====================
 */
 static UIRect2D getDefaultDMConsoleRectangle(void)
 {
-    float    f[4];
-    int      i;
-    UIRect2D rect;
+    const float top = uid.vidHeight * 0.58;
 
-    if (sscanf(ui_consoleposition->string, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
-        for (i = 0; i < 4; i++) {
-            f[i] = floor(f[i]);
-        }
-
-        rect.pos.x       = f[0] - uid.vidWidth;
-        rect.pos.y       = f[1] - uid.vidHeight;
-        rect.size.width  = f[2] + 50.0;
-        rect.size.height = f[3] + 50.0;
-    } else {
-        rect.pos.x       = 0;
-        rect.pos.y       = uid.vidHeight * 0.58;
-        rect.size.width  = uid.vidWidth;
-        rect.size.height = uid.vidHeight * 0.415;
-    }
-
-    return rect;
+    // Changed: to the screen's bottom (stock's 0.415 of its height left 0.5% of it under the window)
+    return UIRect2D(0, top, uid.vidWidth, uid.vidHeight - top);
 }
 
 /*
 ====================
-getDefaultConsoleRectangle
+getQuickMessageDMConsoleRectangle
 ====================
 */
 static UIRect2D getQuickMessageDMConsoleRectangle(void)
 {
-    float    f[4];
-    int      i;
-    UIRect2D rect;
-
-    if (sscanf(ui_consoleposition->string, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
-        for (i = 0; i < 4; i++) {
-            f[i] = floor(f[i]);
-        }
-
-        rect.pos.x       = f[0] - uid.vidWidth;
-        rect.pos.y       = f[1] - uid.vidHeight;
-        rect.size.width  = f[2] + 50.0;
-        rect.size.height = f[3] + 50.0;
-    } else {
-        rect.pos.x      = 0;
-        rect.pos.y      = uid.vidHeight * 0.66;
-        rect.size.width = uid.vidWidth;
-        // Fixed in 2.0
-        //  Was 38.0 in 1.11 and below
-        //  This prevents characters to be seen from the DM console
-        //  in the quick message console
-        rect.size.height = 36.0 * uid.scaleRes[1];
-    }
-
-    return rect;
+    // Fixed in 2.0
+    //  Was 38.0 in 1.11 and below
+    //  This prevents characters to be seen from the DM console
+    //  in the quick message console
+    return UIRect2D(0, uid.vidHeight * 0.66, uid.vidWidth, 36.0 * uid.scaleRes[1]);
 }
 
 /*
@@ -316,22 +259,7 @@ UI_DMMessageModesMatch
 */
 static qboolean UI_DMMessageModesMatch(int iMode)
 {
-    qboolean bQuickMessage = qfalse;
-
-    if (iMode && (iMode != 300 || dm_console->GetQuickMessageMode())) {
-        if (iMode < 0) {
-            bQuickMessage = qtrue;
-            iMode         = -iMode;
-        }
-
-        if (dm_console->GetQuickMessageMode() == bQuickMessage) {
-            return dm_console->GetMessageMode() == iMode;
-        } else {
-            return qfalse;
-        }
-    } else {
-        return qtrue;
-    }
+    return dm_console->GetQuickMessageMode() == (iMode < 0) && dm_console->GetMessageMode() == abs(iMode);
 }
 
 /*
@@ -352,10 +280,6 @@ static void UI_SetDMConsoleMode(int iMode)
     if (iMode < 0) {
         bQuickMessage = qtrue;
         iMode         = -iMode;
-    }
-
-    if (iMode == 300) {
-        iMode = dm_console->GetMessageMode();
     }
 
     if (dm_console->GetQuickMessageMode()) {
@@ -383,23 +307,8 @@ static void UI_SetDMConsoleMode(int iMode)
             );
         }
     } else {
-        if (iMode == 100) {
-            dm_console->setTitle(Sys_LV_CL_ConvertString(
-                "Chat Window (Enter to send/close) (all|team|private to change mode) : Messaging to All"
-            ));
-        } else if (iMode == 200) {
-            dm_console->setTitle(Sys_LV_CL_ConvertString(
-                "Chat Window (Enter to send/close) (all|team|private to change mode) : Messaging to Team"
-            ));
-        } else {
-            dm_console->setTitle(
-                va("%s %i",
-                   Sys_LV_CL_ConvertString(
-                       "Chat Window (Enter to send/close) (all|team|private to change mode) : Messaging to Client"
-                   ),
-                   iMode)
-            );
-        }
+        // Changed: the chat window (F6) is All's alone, its history's: no modes typed in it
+        dm_console->setTitle("Chat Window (Enter to send/close)");
     }
 }
 
@@ -458,7 +367,7 @@ UIFloatingDMConsole *getNewDMConsole()
     console->Create(
         NULL,
         getDefaultDMConsoleRectangle(),
-        "Chat Window (Enter to send/close) (all|team|private to change message mode) : Messaging to All",
+        "Chat Window (Enter to send/close)",
         UWindowColor,
         UHudColor
     );
@@ -466,18 +375,11 @@ UIFloatingDMConsole *getNewDMConsole()
     console->setConsoleHandler(DMConsoleCommandHandler);
     console->setConsoleBackground(UBlack, 0.8f);
     console->setShow(false);
-    // Added: faded by ui_hud_dmconsole (0: not drawn, the chat's typing line instead)
-    event = new Event(EV_Layout_AlphaCvar);
-    event->AddString("ui_hud_dmconsole");
-    console->ProcessEvent(event);
     console->Connect(&s_dmconsolehider, UIFloatingWindow::W_ClosePressed, UIFloatingWindow::W_ClosePressed);
     console->Connect(&s_dmconsolehider, W_Destroyed, W_Destroyed);
 
     event = new Event(EV_Widget_Disable);
     console->PassEventToWidget("closebutton", event);
-
-    event = new Event(EV_Widget_Disable);
-    console->PassEventToWidget("minimizebutton", event);
 
     return console;
 }
@@ -663,10 +565,8 @@ UI_FocusMenuIfExists
 void UI_FocusMenuIfExists(void)
 {
     Menu *currentMenu;
-    int   r_mode;
 
     currentMenu = menuManager.CurrentMenu();
-    r_mode      = Cvar_VariableValue("r_mode");
 
     if (currentMenu) {
         IN_MouseOn();
@@ -676,15 +576,9 @@ void UI_FocusMenuIfExists(void)
         }
 
         currentMenu->ActivateMenu();
-
-        if (ui_newvidmode->integer == -1) {
-            Cvar_Get("ui_newvidmode", va("%d", r_mode), CVAR_RESETSTRING);
-            Cvar_SetValue("ui_newvidmode", r_mode);
-        }
     } else {
         UI_ActivateView3D();
         IN_MouseOff();
-        Cvar_SetValue("ui_newvidmode", -1);
     }
 }
 
@@ -789,29 +683,6 @@ void UI_CloseDMConsole(void)
         dm_console->setShow(false);
     }
     UI_FocusMenuIfExists();
-}
-
-/*
-====================
-UI_DMConsoleState
-====================
-*/
-qboolean UI_DMConsoleState(int *mode, const char **line, int *caret)
-{
-    UIDMConsole *console;
-
-    if (!dm_console || !dm_console->getShow() || !(console = dm_console->getConsole())) {
-        return qfalse;
-    }
-    // (UIDMConsole::Draw's check: its window isn't drawn)
-    if (!console->IsThisOrChildActive()) {
-        UI_CloseDMConsole();
-        return qfalse;
-    }
-    *mode  = console->GetMessageMode();
-    *line  = console->getCurrentLine().c_str();
-    *caret = (int)console->getCaret();
-    return qtrue;
 }
 
 /*
@@ -1208,6 +1079,10 @@ UI_DeactiveFloatingWindows
 void UI_DeactiveFloatingWindows(void)
 {
     uWinMan.DeactiveFloatingWindows();
+    // Added: the chat closed too (stock's menus took its keys, which closed it; the Reloaded ones leave them)
+    if (dm_console && dm_console->getShow()) {
+        UI_CloseDMConsole();
+    }
 }
 
 /*
@@ -1771,6 +1646,131 @@ void UI_StartDMMap_f(void)
            szHostName,
            pszMapName)
     );
+}
+
+/*
+====================
+UI_MapList_f
+
+Added: maplist, a floating window of every map (as map's completion lists
+them); a double-click loads one with map (which checks the server has it),
+through rcon on another's server (the stock maplist, a developer's file
+picker, went with the others)
+====================
+*/
+class UIMapList : public UIWidget
+{
+public:
+    CLASS_PROTOTYPE(UIMapList);
+
+    std::vector<str>      maps;
+    SafePtr<UIVertScroll> scroll;
+    int                   clicked = -1, clickedAt = 0;
+
+    ~UIMapList() override;
+    void     Draw(void) override;
+    qboolean KeyEvent(int key, unsigned int time) override;
+    void     Pressed(Event *ev);
+    void     WindowGone(Event *ev);
+};
+
+CLASS_DECLARATION(UIWidget, UIMapList, NULL) {
+    {&W_LeftMouseDown, &UIMapList::Pressed   },
+    {&W_Destroyed,     &UIMapList::WindowGone},
+    {NULL,             NULL                  }
+};
+
+static UIMapList *s_maplist;
+
+// (the UI's shutdown deletes it before its window, and its scroll bar before it)
+UIMapList::~UIMapList()
+{
+    if (s_maplist == this) {
+        s_maplist = NULL;
+    }
+    delete scroll;
+}
+
+void UIMapList::Draw(void)
+{
+    const int h = m_font->getHeight(getHighResScale()), top = scroll->getTopItem();
+
+    // (gone once the mouse is the game's again: the console or a menu under it closed)
+    if (!uid.uiHasMouse) {
+        getParent()->getParent()->PostEvent(EV_Remove, 0);
+        return;
+    }
+    scroll->setPageHeight(m_frame.size.height / h);
+    m_font->setColor(m_foreground_color);
+    for (int i = top; i < (int)maps.size() && (i - top) * h < m_frame.size.height; i++) {
+        m_font->Print(4, (i - top) * h / getHighResScale()[1], maps[i].c_str(), -1, getHighResScale());
+    }
+}
+
+qboolean UIMapList::KeyEvent(int key, unsigned int time)
+{
+    if (key != K_MWHEELDOWN && key != K_MWHEELUP) {
+        return qfalse;
+    }
+    scroll->AttemptScrollTo(scroll->getTopItem() + (key == K_MWHEELDOWN ? 3 : -3));
+    return qtrue;
+}
+
+void UIMapList::Pressed(Event *ev)
+{
+    const int i = scroll->getTopItem() + (int)(MouseEventToClientPoint(ev).y / m_font->getHeight(getHighResScale()));
+
+    if (i != clicked || uid.time - clickedAt > 500) {
+        clicked   = i;
+        clickedAt = uid.time;
+    } else if (i < (int)maps.size()) {
+        Cbuf_AddText(va("%smap \"%s\"\n", clc.state >= CA_CONNECTED && !com_sv_running->integer ? "rcon " : "", maps[i].c_str()));
+        getParent()->getParent()->PostEvent(EV_Remove, 0);
+    }
+}
+
+// (its window closed or a map picked: the keys and the mouse back where they were)
+void UIMapList::WindowGone(Event *ev)
+{
+    s_maplist = NULL;
+    PostEvent(EV_Remove, 0);
+    if (UI_ConsoleIsVisible()) {
+        UI_OpenConsole();
+    } else {
+        UI_FocusMenuIfExists();
+    }
+}
+
+// (not the smaller lightmaps' copies: map picks them; nor a name that would end
+// map's quoted argument, as a pk3's map can have)
+static void UI_MapListAdd(const char *map)
+{
+    if (!strstr(map, "_sml") && !strpbrk(map, "\"\n\r")) {
+        s_maplist->maps.push_back(map);
+    }
+}
+
+static void UI_MapList_f(void)
+{
+    if (!s_maplist) {
+        UIFloatingWindow *window = new UIFloatingWindow();
+
+        s_maplist = new UIMapList();
+        window->Create(
+            NULL, UIRect2D(uid.vidWidth / 3, uid.vidHeight / 4, uid.vidWidth / 3, uid.vidHeight / 2), "maplist", UWindowColor, UHudColor
+        );
+        s_maplist->InitFrame(window->getChildSpace(), window->getChildSpace()->getClientFrame(), 0);
+        s_maplist->setBackgroundColor(UColor(0.04f, 0.05f, 0.07f), true);
+        s_maplist->setForegroundColor(UHudColor);
+        s_maplist->AllowActivate(true);
+        window->Connect(s_maplist, W_Destroyed, W_Destroyed);
+        FS_FilenameCompletion("maps", "bsp", qtrue, UI_MapListAdd, qfalse, qtrue);
+        s_maplist->scroll = new UIVertScroll();
+        s_maplist->scroll->InitFrameAlignRight(s_maplist, 0, 0);
+        s_maplist->scroll->setNumItems(s_maplist->maps.size());
+    }
+    uWinMan.ActivateControl(s_maplist);
+    IN_MouseOn();
 }
 
 /*
@@ -2627,63 +2627,6 @@ void UI_ClearConsole_f(void)
 
 /*
 ====================
-SaveConsoleRectangle
-====================
-*/
-static void SaveConsoleRectangle(void)
-{
-    bool     wasMinimized;
-    UIRect2D r;
-
-    if (!fakk_console) {
-        return;
-    }
-
-    wasMinimized = fakk_console->IsMinimized();
-
-    if (wasMinimized) {
-        fakk_console->ProcessEvent(UIFloatingWindow::W_MinimizePressed);
-    }
-
-    if (!fakk_console->IsMinimized()) {
-        r = fakk_console->getFrame();
-
-        Cvar_Set(
-            "ui_consoleposition", va("%d %d %d %d", (int)r.pos.x, (int)r.pos.y, (int)r.size.width, (int)r.size.height)
-        );
-
-        if (wasMinimized) {
-            fakk_console->ProcessEvent(UIFloatingWindow::W_MinimizePressed);
-        }
-    }
-}
-
-/*
-====================
-LoadConsoleRectangle
-====================
-*/
-static void LoadConsoleRectangle(void)
-{
-    bool wasMinimized;
-
-    if (!fakk_console) {
-        return;
-    }
-
-    wasMinimized = fakk_console->IsMinimized();
-
-    if (wasMinimized) {
-        fakk_console->ProcessEvent(UIFloatingWindow::W_MinimizePressed);
-    }
-
-    if (!fakk_console->IsMinimized() && wasMinimized) {
-        fakk_console->ProcessEvent(UIFloatingWindow::W_MinimizePressed);
-    }
-}
-
-/*
-====================
 CL_ShutdownUI
 ====================
 */
@@ -2709,10 +2652,9 @@ void CL_ShutdownUI(void)
     Cmd_RemoveCommand("togglemenu");
     Cmd_RemoveCommand("loadmenu");
     Cmd_RemoveCommand("ui_startdmmap");
+    Cmd_RemoveCommand("maplist");
     Cmd_RemoveCommand("ui_showmouse");
     Cmd_RemoveCommand("ui_hidemouse");
-    Cmd_RemoveCommand("ui_saveconsolepos");
-    Cmd_RemoveCommand("ui_loadconsolepos");
     Cmd_RemoveCommand("clear");
     Cmd_RemoveCommand("ui_hud");
     Cmd_RemoveCommand("centerprint");
@@ -2840,19 +2782,13 @@ void CL_InitializeUI(void)
     int    i;
 
     // Register all variables
-    ui_consoleposition = Cvar_Get("ui_consoleposition", "", 1);
     // the console key works by default (MoHAA Reloaded's default, upstream's is 0)
     ui_console         = Cvar_Get("ui_console", "1", 1);
     con_scrollback     = Cvar_Get("con_scrollback", va("%d", MAX_CONSOLE_ITEMS), CVAR_ARCHIVE);
-    sound_overlay      = Cvar_Get("soundoverlay", "0", 0);
     ui_debugload       = Cvar_Get("ui_debugload", "0", 0);
-    Cvar_Get("ui_signshader", "", 0);
     Cvar_Get("ui_compass", "1", 0); // (the Competitive HUD's compass, shown with no radar)
-    ui_newvidmode          = Cvar_Get("ui_newvidmode", "-1", 0);
     ui_drawcoords          = Cvar_Get("ui_drawcoords", "0", 0);
     cl_scoreboardcursor    = Cvar_Get("cl_scoreboardcursor", "0", CVAR_ARCHIVE);
-    Cvar_Get("ui_health_start", "0", 0);
-    Cvar_Get("ui_health_end", "0", 0);
     ui_GunneryEvaluation   = Cvar_Get("ui_GunneryEvaluation", "0", 0);
     ui_GroinShots          = Cvar_Get("ui_GroinShots", "0", 0);
     ui_RightArmShots       = Cvar_Get("ui_RightArmShots", "0", 0);
@@ -2872,7 +2808,6 @@ void CL_InitializeUI(void)
     ui_NumShotsFired       = Cvar_Get("ui_NumShotsFired", "0", 0);
     UI_CompHud_Init();
     UI_Menus_Init();
-    UI_Extras_Init();
     ui_gotmedal            = Cvar_Get("ui_gotmedal", "0", 0);
     ui_success             = Cvar_Get("ui_success", "0", 0);
     ui_failed              = Cvar_Get("ui_failed", "0", 0);
@@ -2905,10 +2840,9 @@ void CL_InitializeUI(void)
     Cmd_AddCommand("togglemenu", UI_ToggleMenu_f);
     Cmd_AddCommand("loadmenu", UI_LoadMenu_f);
     Cmd_AddCommand("ui_startdmmap", UI_StartDMMap_f);
+    Cmd_AddCommand("maplist", UI_MapList_f);
     Cmd_AddCommand("ui_showmouse", UI_ShowMouse_f);
     Cmd_AddCommand("ui_hidemouse", UI_HideMouse_f);
-    Cmd_AddCommand("ui_saveconsolepos", SaveConsoleRectangle);
-    Cmd_AddCommand("ui_loadconsolepos", LoadConsoleRectangle);
     Cmd_AddCommand("clear", UI_ClearConsole_f);
     Cmd_AddCommand("ui_hud", UI_Hud_f);
     Cmd_AddCommand("centerprint", UI_CenterPrint_f);
@@ -3274,6 +3208,11 @@ bool UI_ParseLoadMapinfo(Script *scr)
     size       = scr->GetInteger(false);
     scr->SkipWhiteSpace(true);
 
+    // (a pk3 can carry the file: the counts within reason, each name inside the buffer)
+    if (!loadNumber || loadNumber > 65536 || size <= 0 || size > 0x1000000) {
+        return false;
+    }
+
     allocLen          = size + sizeof(loadStrings[0]) * loadNumber + sizeof(loadTimes[0]) * loadNumber;
     loadStrings       = (char **)Z_Malloc(allocLen);
     loadTimes         = (unsigned int *)(loadStrings + loadNumber);
@@ -3284,7 +3223,11 @@ bool UI_ParseLoadMapinfo(Script *scr)
     index         = 0;
 
     do {
-        token  = scr->GetToken(true);
+        token = scr->GetToken(true);
+        if (strlen(token) >= (size_t)(loadStringsBuffer + size - pos)) {
+            UI_FreeLoadStrings();
+            return false;
+        }
         newPos = &pos[strlen(token) + 1];
         strcpy(pos, token);
         loadStrings[index] = pos;

@@ -1121,6 +1121,9 @@ void vk_create_texture( image_t *image, int width, int height, int mipLevels, te
 		image->texnum = vk_slots[slot].handle;
 	} else if ( vk_slots[slot].texture ) {
 		VK_DestroyTextureStorage( vk_slots[slot].texture );
+		// freed, and a frame started while the new storage is made reads
+		// the slot (VK_TextureArrayUpdate)
+		vk_slots[slot].texture = NULL;
 	}
 
 	if ( ( format >= TEXFMT_BC1_RGB ) && !vk.enabledFeatures.textureCompressionBC ) {

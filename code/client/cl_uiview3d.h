@@ -42,8 +42,6 @@ protected:
     void DrawFades(void);
     void Draw2D(void);
     void DrawFPS(void);
-    void DrawProf(void);
-    void DrawSoundOverlay(void);
     void CenterPrint(void);
     void LocationPrint(void);
     void OnActivate(Event *ev);
@@ -51,7 +49,6 @@ protected:
     void DrawSubtitleOverlay(void);
 
     // Added in 2.0
-    void DrawNetProfile(void);
 
 public:
     View3D();

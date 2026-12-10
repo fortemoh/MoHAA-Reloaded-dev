@@ -3625,8 +3625,9 @@ qboolean FS_ComparePaks( char *neededpaks, int len, qboolean dlstring ) {
 			continue;
 		}
 
-		// Make sure the server cannot make us write to non-quake3 directories.
-		if(FS_CheckDirTraversal(fs_serverReferencedPakNames[i]))
+		// Make sure the server cannot make us write to non-quake3 directories,
+		// or split the download list, whose names are separated by '@'.
+		if(FS_CheckDirTraversal(fs_serverReferencedPakNames[i]) || strchr(fs_serverReferencedPakNames[i], '@'))
 		{
 			Com_Printf("WARNING: Invalid download name %s\n", fs_serverReferencedPakNames[i]);
 			continue;

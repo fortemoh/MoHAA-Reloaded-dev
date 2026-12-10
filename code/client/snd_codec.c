@@ -142,16 +142,6 @@ void S_CodecInit(void)
 
 /*
 =================
-S_CodecShutdown
-=================
-*/
-void S_CodecShutdown(void)
-{
-	codecs = NULL;
-}
-
-/*
-=================
 S_CodecRegister
 =================
 */
@@ -180,16 +170,6 @@ void *S_CodecLoad(const char *filename, snd_info_t *info)
 	}
 
 	return S_CodecGetSound(filename, info);
-}
-
-/*
-=================
-S_CodecOpenStream
-=================
-*/
-snd_stream_t *S_CodecOpenStream(const char *filename)
-{
-	return S_CodecLoad(filename, NULL);
 }
 
 void S_CodecCloseStream(snd_stream_t *stream)

@@ -106,6 +106,7 @@ static qboolean Om_DecodeIma(
 {
 	int blockBytes, blocks, rem, tailFrames, frames;
 	int b, ch, n, frame0;
+	int64_t total;
 	float *dst;
 
 	if (channels < 1 || channels > 2 || samplesPerBlock <= 1 || ((samplesPerBlock - 1) % 8) != 0) {
@@ -118,13 +119,14 @@ static qboolean Om_DecodeIma(
 	blocks     = sizeBytes / blockBytes;
 	rem        = sizeBytes % blockBytes;
 	tailFrames = rem >= 4 * channels ? 1 + (rem - 4 * channels) / (4 * channels) * 8 : 0;
-	frames     = blocks * samplesPerBlock + tailFrames;
-	if (maxFrames > 0 && maxFrames < frames) {
-		frames = maxFrames;
+	total      = (int64_t)blocks * samplesPerBlock + tailFrames; // past INT_MAX for a big enough file
+	if (maxFrames > 0 && maxFrames < total) {
+		total = maxFrames;
 	}
-	if (frames <= 0) {
+	if (total <= 0 || total > INT_MAX / (channels * (int)sizeof(float))) {
 		return qfalse;
 	}
+	frames = (int)total;
 	out->channels    = channels;
 	out->frames      = frames;
 	out->interleaved = (float *)malloc((size_t)frames * (size_t)channels * sizeof(float));

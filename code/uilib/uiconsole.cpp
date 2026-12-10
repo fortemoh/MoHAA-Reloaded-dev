@@ -990,61 +990,8 @@ UIDMConsole::UIDMConsole()
 
 void UIDMConsole::KeyEnter(void)
 {
-	if (!str::icmp(m_currentline, "exit") || !str::icmp(m_currentline, "quit") || !str::icmp(m_currentline, "close")) {
-		m_currentline = "";
-		uii.UI_CloseDMConsole();
-		return;
-	}
-
+	// Changed: the line sent as typed (no words that close the chat or change its mode: the chat window is All's)
 	AddHistory();
-
-	if (!GetQuickMessageMode()) {
-		if (!str::icmp(m_currentline, "say") || !str::icmp(m_currentline, "all")) {
-			if (GetMessageMode() != 100) {
-				uii.Cmd_Stuff("messagemode_all;wait 1;messagemode_all\n");
-			}
-
-			m_currentline = "";
-			m_caret       = 0;
-			return;
-		} else if (!str::icmp(m_currentline, "sayteam") || !str::icmp(m_currentline, "team")
-				   || !str::icmp(m_currentline, "teamsay")) {
-			if (GetMessageMode() != 200) {
-				uii.Cmd_Stuff("messagemode_team;wait 1;messagemode_team\n");
-			}
-
-			m_currentline = "";
-			m_caret       = 0;
-			return;
-		} else if (strstr(m_currentline, "wisper") || strstr(m_currentline, "private")) {
-			char        szString[128];
-			const char *pszToken;
-
-			strncpy(szString, m_currentline.c_str(), sizeof(szString) / sizeof(szString[0]));
-			szString[127] = 0;
-
-			pszToken = strtok(szString, " ");
-			if (pszToken) {
-				if (!Q_stricmp(pszToken, "wisper") || !Q_stricmp(pszToken, "private")) {
-					pszToken = strtok(0, " ");
-					if (!pszToken) {
-						AddText("Mode Change Error: You need to specify a client number (private #)\n", NULL);
-						m_currentline = "";
-						m_caret       = 0;
-						return;
-					}
-
-					int mode = atoi(pszToken);
-					if (mode && mode != GetMessageMode()) {
-						uii.Cmd_Stuff(va("messagemode_private %i;wait 1;messagemode_private %i\n", mode, mode));
-						m_currentline = "";
-						m_caret       = 0;
-						return;
-					}
-				}
-			}
-		}
-	}
 
 	if (m_consolehandler) {
 		m_consolehandler((m_currentline + "\n").c_str());
@@ -1086,40 +1033,14 @@ void UIDMConsole::Draw(void)
 	UIConsole::Draw();
 }
 
-// Changed: the console's Tab as it was, the first word only, one match a press (commands, then cvars)
-void UIDMConsole::TabComplete(void)
-{
-	const char *command;
-
-	if (m_refreshcompletionbuffer) {
-		m_completionbuffer        = m_currentline;
-		m_refreshcompletionbuffer = false;
-		m_cntcvarnumber           = 0;
-		m_cntcmdnumber            = 0;
-	}
-
-	command = uii.Cmd_CompleteCommandByNumber(m_completionbuffer.c_str(), m_cntcmdnumber++);
-	if (!command) {
-		command = uii.Cvar_CompleteCvarByNumber(m_completionbuffer.c_str(), m_cntcvarnumber++);
-		if (!command) {
-			m_currentline             = m_completionbuffer;
-			m_refreshcompletionbuffer = true;
-			m_caret                   = m_currentline.length();
-			return;
-		}
-	}
-
-	m_currentline = command;
-	m_currentline += ' ';
-	m_caret = m_currentline.length();
-}
-
 qboolean UIDMConsole::KeyEvent(int key, unsigned int time)
 {
-	// Changed: the console's keys, but for Enter on an empty line
+	// Changed: the console's keys, but for Tab (a chat line isn't a command: nothing to complete) and Enter on an
+	// empty line, which closes the chat
+	if (key == K_TAB) {
+		return true;
+	}
 	if ((key == K_ENTER || key == K_KP_ENTER) && !m_currentline.length()) {
-		m_refreshcompletionbuffer = true;
-		// nothing, close the dm console
 		uii.UI_CloseDMConsole();
 		return true;
 	}

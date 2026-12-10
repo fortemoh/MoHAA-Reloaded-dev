@@ -26,8 +26,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../uilib/uibake.h"
 #include "../qcommon/localization.h"
 
-#include "../server/server.h"
-
 // Added in Omaha: mixer debug overlays (omaha/snd_omaha_overlay.cpp)
 void S_OMAHA_DrawOverlays(void);
 
@@ -140,268 +138,6 @@ void View3D::DrawFPS(void)
     );
 }
 
-/*
-void ProfPrint(UIFont* m_font, float minY, int line, char* label, prof_var_t* var, int level)
-{
-
-}
-*/
-
-void View3D::DrawProf(void)
-{
-    // FIXME: unimplemented
-}
-
-void View3D::DrawSoundOverlay(void)
-{
-    setFont("verdana-14");
-    m_font->setColor(UWhite);
-
-    // FIXME: Unimplemented
-    if (sound_overlay->integer) {
-        Com_Printf("sound_overlay isn't supported right now.\n");
-        Cvar_Set("sound_overlay", "0");
-    }
-}
-
-void DisplayServerNetProfileInfo(UIFont *font, float y, netprofclient_t *netprofile)
-{
-    font->Print(104, y, va("%i", netprofile->upstream.packetsPerSec));
-    font->Print(144, y, va("%i", netprofile->downstream.packetsPerSec));
-    font->Print(184, y, va("%i", netprofile->upstream.packetsPerSec + netprofile->downstream.packetsPerSec));
-    font->Print(234, y, va("%i", netprofile->upstream.percentFragmented));
-    font->Print(264, y, va("%i", netprofile->downstream.percentFragmented));
-    font->Print(
-        294,
-        y,
-        va("%i",
-           (unsigned int)((float)(netprofile->downstream.numFragmented + netprofile->upstream.numFragmented)
-                          / (float)(netprofile->upstream.totalPackets + netprofile->downstream.totalPackets))),
-        -1
-    );
-    font->Print(334, y, va("%i", netprofile->upstream.percentDropped));
-    font->Print(364, y, va("%i", netprofile->downstream.percentDropped));
-    font->Print(
-        394,
-        y,
-        va("%i",
-           (unsigned int)((float)(netprofile->downstream.numDropped + netprofile->upstream.numDropped)
-                          / (float)(netprofile->upstream.totalPackets + netprofile->downstream.totalPackets))),
-        -1
-    );
-    font->Print(434, y, va("%i", netprofile->upstream.percentDropped));
-    font->Print(464, y, va("%i", netprofile->downstream.percentDropped));
-    font->Print(
-        494,
-        y,
-        va("%i",
-           (unsigned int)((float)(netprofile->downstream.totalBytesConnectionLess
-                                  + netprofile->upstream.totalBytesConnectionLess)
-                          / (float)(netprofile->downstream.totalSize + netprofile->upstream.totalSize))),
-        -1
-    );
-    font->Print(534, y, va("%i", netprofile->upstream.bytesPerSec));
-    font->Print(594, y, va("%i", netprofile->downstream.bytesPerSec));
-    font->Print(654, y, va("%i", netprofile->downstream.bytesPerSec + netprofile->upstream.bytesPerSec));
-    font->Print(714, y, va("%i", netprofile->rate));
-}
-
-void DisplayClientNetProfile(UIFont *font, float x, float y, netprofclient_t *netprofile)
-{
-    float columns[5];
-    float fontHeight;
-    float columnHeight;
-
-    fontHeight   = font->getHeight();
-    columns[0]   = x + 120;
-    columns[1]   = x + 230;
-    columns[2]   = x + 330;
-    columns[3]   = x + 430;
-    columns[4]   = x + 530;
-    columnHeight = y;
-
-    font->Print(x, y, va("Rate: %i", netprofile->rate));
-
-    columnHeight += fontHeight * 1.5;
-    font->Print(x, columnHeight, "Data Type");
-    font->Print(columns[0], columnHeight, "Packets per Sec");
-    font->Print(columns[1], columnHeight, "% Fragmented");
-    font->Print(columns[2], columnHeight, "% Dropped");
-    font->Print(columns[3], columnHeight, "% OOB data");
-    font->Print(columns[4], columnHeight, "Data per Sec");
-
-    columnHeight += fontHeight * 0.5;
-    font->Print(x, columnHeight, "----------");
-    font->Print(columns[0], columnHeight, "----------");
-    font->Print(columns[1], columnHeight, "----------");
-    font->Print(columns[2], columnHeight, "----------");
-    font->Print(columns[3], columnHeight, "----------");
-    font->Print(columns[4], columnHeight, "----------");
-
-    columnHeight += fontHeight;
-    font->Print(x, columnHeight, "Data In");
-    font->Print(columns[0], columnHeight, va("%i", netprofile->downstream.packetsPerSec));
-    font->Print(columns[1], columnHeight, va("%i%%", netprofile->downstream.percentFragmented));
-    font->Print(columns[2], columnHeight, va("%i%%", netprofile->downstream.percentDropped));
-    font->Print(columns[3], columnHeight, va("%i%%", netprofile->downstream.percentConnectionLess));
-    font->Print(columns[4], columnHeight, va("%i", netprofile->downstream.bytesPerSec));
-
-    columnHeight += fontHeight;
-    font->Print(x, columnHeight, "Data Out");
-    font->Print(columns[0], columnHeight, va("%i", netprofile->upstream.packetsPerSec));
-    font->Print(columns[1], columnHeight, va("%i%%", netprofile->upstream.percentFragmented));
-    font->Print(columns[2], columnHeight, va("%i%%", netprofile->upstream.percentDropped));
-    font->Print(columns[3], columnHeight, va("%i%%", netprofile->upstream.percentConnectionLess));
-    font->Print(columns[4], columnHeight, va("%i", netprofile->upstream.bytesPerSec));
-
-    columnHeight += fontHeight;
-
-    font->Print(x, columnHeight, "Total Data");
-
-    font->Print(
-        columns[0], columnHeight, va("%i", netprofile->upstream.packetsPerSec + netprofile->downstream.packetsPerSec)
-    );
-    font->Print(
-        columns[1],
-        columnHeight,
-        va("%i%%",
-           (unsigned int)((float)(netprofile->downstream.numFragmented + netprofile->upstream.numFragmented)
-                          / (float)(netprofile->upstream.totalPackets + netprofile->downstream.totalPackets)))
-    );
-    font->Print(
-        columns[2],
-        columnHeight,
-        va("%i%%",
-           (unsigned int)((float)(netprofile->downstream.numDropped + netprofile->upstream.numDropped)
-                          / (double)(netprofile->upstream.totalPackets + netprofile->downstream.totalPackets)))
-    );
-    font->Print(
-        columns[3],
-        columnHeight,
-        va("%i%%",
-           (unsigned int)((float)(netprofile->downstream.totalBytesConnectionLess
-                                  + netprofile->upstream.totalBytesConnectionLess)
-                          / (float)(netprofile->downstream.totalSize + netprofile->upstream.totalSize)))
-    );
-    font->Print(
-        columns[4], columnHeight, va("%i", netprofile->upstream.bytesPerSec + netprofile->downstream.bytesPerSec)
-    );
-}
-
-void View3D::DrawNetProfile(void)
-{
-    float fontHeight;
-    float yOffset;
-    int   i;
-
-    if (sv_netprofileoverlay->integer && sv_netprofile->integer && com_sv_running->integer) {
-        float           columnHeight;
-        float           valueHeight;
-        float           separatorHeight;
-        float           categoryHeight;
-        float           currentHeight;
-        netprofclient_t netproftotal;
-
-        setFont("verdana-14");
-        m_font->setColor(UWhite);
-
-        fontHeight = m_font->getHeight();
-        yOffset    = sv_netprofileoverlay->integer + 8;
-
-        if (svs.netprofile.rate) {
-            m_font->Print(8, yOffset, va("Server Net Profile          Max Rate: %i", svs.netprofile.rate), -1);
-        } else {
-            m_font->Print(8, yOffset, "Server Net Profile          Max Rate: none", -1);
-        }
-
-        columnHeight    = fontHeight + fontHeight + yOffset;
-        valueHeight     = columnHeight + fontHeight;
-        separatorHeight = fontHeight * 1.5 + columnHeight;
-        categoryHeight  = fontHeight * 0.5 + columnHeight;
-
-        m_font->Print(8, categoryHeight, "Data Source");
-        m_font->Print(8, separatorHeight, "---------------");
-        m_font->Print(104, columnHeight, "Packets per Sec");
-        m_font->Print(104, valueHeight, "In");
-        m_font->Print(144, valueHeight, "Out");
-        m_font->Print(184, valueHeight, "Total");
-        m_font->Print(104, separatorHeight, "---");
-        m_font->Print(144, separatorHeight, "-----");
-        m_font->Print(184, separatorHeight, "------");
-        m_font->Print(234, columnHeight, "% Fragmented");
-        m_font->Print(234, valueHeight, "In");
-        m_font->Print(264, valueHeight, "Out");
-        m_font->Print(294, valueHeight, "Total");
-        m_font->Print(234, separatorHeight, "---");
-        m_font->Print(264, separatorHeight, "-----");
-        m_font->Print(294, separatorHeight, "------");
-        m_font->Print(334, columnHeight, "% Dropped");
-        m_font->Print(334, valueHeight, "In");
-        m_font->Print(364, valueHeight, "Out");
-        m_font->Print(394, valueHeight, "Total");
-        m_font->Print(334, separatorHeight, "---");
-        m_font->Print(364, separatorHeight, "-----");
-        m_font->Print(394, separatorHeight, "------");
-        m_font->Print(434, columnHeight, "% OOB Data");
-        m_font->Print(434, valueHeight, "In");
-        m_font->Print(464, valueHeight, "Out");
-        m_font->Print(494, valueHeight, "Total");
-        m_font->Print(434, separatorHeight, "---");
-        m_font->Print(464, separatorHeight, "-----");
-        m_font->Print(494, separatorHeight, "------");
-        m_font->Print(534, columnHeight, "Data per Sec");
-        m_font->Print(534, valueHeight, "In");
-        m_font->Print(594, valueHeight, "Out");
-        m_font->Print(654, valueHeight, "Total");
-        m_font->Print(534, separatorHeight, "---");
-        m_font->Print(594, separatorHeight, "-----");
-        m_font->Print(654, separatorHeight, "------");
-        m_font->Print(714, categoryHeight, "Rate");
-        m_font->Print(714, separatorHeight, "------");
-
-        currentHeight = fontHeight * 2.5 + columnHeight;
-        SV_NET_CalcTotalNetProfile(&netproftotal, qfalse);
-        m_font->Print(8, columnHeight + fontHeight * 2.5, "Total");
-        DisplayServerNetProfileInfo(m_font, currentHeight, &netproftotal);
-
-        currentHeight += fontHeight * 1.5;
-        m_font->Print(8, currentHeight, "Clientless");
-        DisplayServerNetProfileInfo(m_font, currentHeight, &svs.netprofile);
-
-        currentHeight += fontHeight;
-
-        for (i = 0; i < svs.iNumClients; i++) {
-            client_t *client = &svs.clients[i];
-            if (client->state != CS_ACTIVE || !client->gentity) {
-                continue;
-            }
-
-            if (client->netchan.remoteAddress.type == NA_LOOPBACK) {
-                m_font->Print(8.0, currentHeight, va("#%i-Loopback", i), -1, 0);
-
-            } else {
-                m_font->Print(8.0, currentHeight, va("Client #%i", i), -1, 0);
-            }
-
-            DisplayServerNetProfileInfo(m_font, currentHeight, &client->netprofile);
-            currentHeight = currentHeight + fontHeight;
-        }
-    } else if (cl_netprofileoverlay->integer && cl_netprofile->integer && com_cl_running->integer) {
-        setFont("verdana-14");
-        m_font->setColor(UWhite);
-
-        fontHeight = m_font->getHeight();
-        yOffset    = cl_netprofileoverlay->integer + 16;
-
-        m_font->Print(16, yOffset, "Client Net Profile", -1);
-
-        NetProfileCalcStats(&cls.netprofile.downstream, 500);
-        NetProfileCalcStats(&cls.netprofile.upstream, 500);
-
-        DisplayClientNetProfile(m_font, 16, yOffset + fontHeight * 2, &cls.netprofile);
-    }
-}
-
 void View3D::Draw2D(void)
 {
     if (!cls.no_menus) {
@@ -426,12 +162,10 @@ void View3D::Draw2D(void)
         } else {
             CenterPrint();
         }
-        // Added: the Competitive HUD's round banner and chat typing line
+        // Added: the Competitive HUD's round banner
         UI_Extras_Draw2D();
 
         if (!cls.no_menus) {
-            DrawSoundOverlay();
-            DrawNetProfile();
             DrawSubtitleOverlay();
         }
     }
@@ -440,7 +174,6 @@ void View3D::Draw2D(void)
 
     if (fps->integer && !cls.no_menus) {
         DrawFPS();
-        DrawProf();
     }
 }
 

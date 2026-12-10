@@ -43,7 +43,7 @@ name "slash"
 rect 0 42 10 21
 bgcolor 0 0 0 0
 borderstyle NONE
-enabledcvar ui_hud_ammo_on
+enabledcvar ui_hud_ammo_on&ui_hud_clip_on
 shape poly $ui_hud_acc_line 0.6 0.75 0 1 0 0.25 1 0 1
 shadow
 flowbefore reserve 7

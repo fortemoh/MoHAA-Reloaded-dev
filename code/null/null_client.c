@@ -103,9 +103,6 @@ void CL_FlushMemory( void ) {
 void CL_StartHunkUsers( qboolean rendererOnly ) {
 }
 
-void CL_ShutdownAll(qboolean shutdownRef) {
-}
-
 qboolean CL_CDKeyValidate( const char *key, const char *checksum ) { return qtrue; }
 
 void UI_ClearResource( void ) {

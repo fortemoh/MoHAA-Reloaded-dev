@@ -638,7 +638,11 @@ below are done.
   the press on average instead of 10.0 (95th percentile 12.3 instead of
   17.5), a click 3.1 instead of 6.1; at 250 with `cl_movefps 125` forward
   3.7 instead of 5.5; no command waits any more; at 250 with
-  `cl_movefps 100` nothing changes (see Performance, Command rate)
+  `cl_movefps 100` nothing changes (see Performance, Command rate). Since
+  2026-12-06 (issue #4) a reliable command gets one packet of its own,
+  not one every 8 ms until acknowledged; such a packet keeps the last
+  packet's eye info and command time, and the ping counts from the packet
+  that first carried the command
 - the temporal path (2026-10-26, Plan 41, the renderer; the user's request:
   what modern ambient occlusion and anti-aliasing need first): with
   `r_temporal 1` (latched, off by default) the 3D views of a frame are
@@ -976,7 +980,7 @@ below are done.
 | `shaders/frame_blur.comp` | the menus' backdrop's Gaussian at a quarter of the screen: across into a half-float image, and built with `VERTICAL` down back into the quarter |
 | `shaders/output.frag` | HDR output's pass: the frame into the swapchain image, SDR, HDR10 (PQ) or scRGB, and the calibration screens' patterns; its vertex shader is `temporal_composite.vert` |
 | `shaders/compile_shaders.sh` | regenerates `vk_shaders.c`, `vk_shaders_temporal.c`, `vk_shaders_hdr.c`, `vk_shaders_radar.c` and `vk_shaders_blur.c` with `glslc` (an argument, `main`, `temporal`, `hdr`, `radar` or `blur`, writes only that one) |
-| `shaders/glslang_as_glslc.sh` | glslang standing in for `glslc` (`GLSLC=shaders/glslang_as_glslc.sh shaders/compile_shaders.sh`): maps the options and writes the words as `-mfmt=c` does; the arrays since 2026-10-31 come from glslang 16.6.0 this way |
+| `shaders/glslang_as_glslc.sh` | glslang standing in for `glslc` (`GLSLC=shaders/glslang_as_glslc.sh shaders/compile_shaders.sh`): maps the options and writes the words as `-mfmt=c` does; the arrays since 2026-10-31 come from glslang 16.6.0 this way, but for the ambient occlusion's and `taa_resolve.comp`'s in `vk_shaders_temporal.c` (shaderc 2026.1's `glslc`) |
 | `vk_shaders.c`, `vk_shaders_temporal.c`, `vk_shaders_hdr.c`, `vk_shaders_radar.c`, `vk_shaders_blur.c` | generated SPIR-V as C arrays (committed, so builds don't need `glslc`; `vk_shaders_radar.c` and `vk_shaders_blur.c` from shaderc 2026.1's `glslc`) |
 | `tools/` | build-against-build screenshot comparison and performance scripts, view lists, the OpenGL check (see Testing) |
 | `WINDOWS_TESTING.md` | a tester's checklist for Windows: commands, cvars, what to send back |
@@ -5439,7 +5443,20 @@ packet with a new command only while that command's server time is less
 than 1000 / `cl_maxpackets` past the server time of the last packet's
 newest command, and sends at once when it is earlier (the grid started
 again); a packet without a new command (reliable commands only) and
-`cl_movefps 0` count real time as before. The grid's commands are a whole
+`cl_movefps 0` count real time as before. Since 2026-12-06 (issue #4) a
+reliable command newer than the last packet's (`p_reliableSequence`) gets
+one such packet, not one every 8 ms until acknowledged. Such a packet
+carries no new command (with `cl_packetdup 0` none, and no eye info), so
+it records the last packet's eye info and command time, the ones the
+server holds, instead of a stand-in (no eye offset, `cl.viewangles`) and
+0, and `CL_ParseSnapshot`'s ping skips it, counting from the packet that
+first carried the command. Measured on `metal` (the same code, 20 ms each
+way): with `cl_packetdup 0` the next packet's eye-info delta started from
+a value the server didn't hold after 19 of 19 such packets before, 0 of 23
+after; the ping read 8 to 9 ms low on 6 of 328 snapshots at
+`cl_packetdup 1` and up to 71 ms low on 34 of 328 at 0 before, never
+after (remote prediction's lead and the lagometer use it). The grid's
+commands are a whole
 step apart in server time, so at the defaults (`cl_maxpackets 125`, 8 ms;
 `cl_movefps` 85 to 125, 8 to 11 ms) each goes out in the frame that makes
 it. Counted in real time they didn't: a command made by a frame less than
@@ -7535,7 +7552,8 @@ selects the sample count (see Implementation notes).
     system after showing and toggling (SDL 2 did that inside). The modes
     listed come from `SDL_GetFullscreenDisplayModes`: under Wayland the
     output's own and SDL's emulated ones, fewer than Xwayland's list. The
-    swapchain size is `SDL_GetWindowSizeInPixels`.
+    swapchain size is `SDL_GetWindowSizeInPixels`, read on the main thread
+    once a frame (`vk_update_window`, see Render thread).
   - Native Wayland: SDL 3 picks it on a Wayland desktop whose compositor
     has fifo-v1 (KWin 6.6 has); the mouse's relative motion then comes
     straight from KWin's relative pointer (`dx_unaccel`), without
@@ -7903,7 +7921,9 @@ selects the sample count (see Implementation notes).
     the thread. The floating strings add polys to the scene
     (`RE_AddPolyToScene`): the front end's, not recorded. A font's shader
     is loaded by the front end before its string is recorded (files, the
-    hunk), with the thread idle.
+    hunk), with the thread idle, and every loaded font's again at a
+    registration (`R_ReloadFontShaders`), after the map load made them
+    stale: the thread draws the strings of a kept 2D list.
   - `RE_SetRenderTime` is a command too (`RB_SetRenderTime`: the 2D shader
     time, and the ghost textures' update and upload, on the thread).
   - Anything else that touches the back end's or Vulkan's state from the
@@ -7982,6 +8002,25 @@ selects the sample count (see Implementation notes).
     face, a world batch with a model's modelview). Serialising the
     hand-over (a test cvar that waited right after it) showed no
     differences, so the race was in the overlap.
+  - The window (2026-11-30): SDL's window calls are the main thread's.
+    `VKimp_EndFrame` (the gamma ramp with the focus, a fullscreen toggle)
+    runs at `RE_EndFrame`, not in `RB_SwapBuffers`, and waits for the
+    thread before a toggle. The window's size in pixels is read for the
+    thread once a frame (`vk_update_window` at `BeginFrame`,
+    `VK_GetDrawableSize`), its properties, for the HDR state, with its
+    surface.
+  - Sphere lights (2026-11-30, `r_fastentlight 0`): the back end traced
+    each lit entity's sun and lights (`CM_BoxTrace`, as the flares did)
+    and walked the leaves with `light_reference_count`, which
+    `R_GatherLightSources` uses on the main thread. The front end chooses
+    them now, after the view's surfaces are made (`R_SphereLights`): the
+    sun's trace and the lights that light the entity, in the back end's
+    order and no more than it takes, in the entity's `sphereLights`; how
+    the scene is lit is decided with it (`R_SphereSetupScene`). A debug
+    build running the old choice beside it found every light the same.
+  - The skin data (2026-11-30): the table is added to on the main thread
+    only, with the thread idle (`R_SkinTiki`), at a model's registration;
+    the back end only finds, and draws a model without on the CPU.
 - **Mid-frame flush.** `vk_read_pixels`, and uploads that don't fit in the
   staging buffer, submit what the frame recorded so far, wait for it and
   continue in the same command buffers (a new main-buffer "segment").
@@ -8032,7 +8071,8 @@ selects the sample count (see Implementation notes).
   which gives the draws a version (`drawGeometry_t::version`), and a draw
   with the same version, positions pointer, stride and vertex count as the
   previous one binds the copy made for it (the indexes too when they are
-  the same array and count; the dlight pass has its own). The copy is valid
+  the same array and count; the dlight pass draws without a version, as its
+  hit indexes change in one array). The copy is valid
   until the frame's vertex buffer is reused from its start (new frame,
   mid-frame flush). A constant color, and the texture coordinates of a
   unit that isn't used (the positions, which the shader ignores), are read
@@ -8418,8 +8458,10 @@ selects the sample count (see Implementation notes).
   of its surfaces has a shader that can be skinned on the GPU (`R_SkinPasses`), and
   those registered before the map load at the end of the registration
   (`R_SkinRegisteredModels`): its first draw used to add it, 0.6 ms more
-  than GL1 in that frame for a player model; the first draw still adds
-  what that missed (a custom shader). Everything is forgotten at each map
+  than GL1 in that frame for a player model; the back end only finds it
+  now, so what that misses (a model shown before a map is loaded) is
+  skinned on the CPU, and `r_gpuSkinning` turned on during a map adds the
+  registered models' at the next frame (`R_SkinBeginFrame`). Everything is forgotten at each map
   load (`R_ClearSkinData`, after `vk_finish`), which comes before the
   models the map's cgame registers. What changes every
   frame goes into the frame data, a 2 MB host-visible buffer per frame
@@ -9338,7 +9380,9 @@ selects the sample count (see Implementation notes).
     ladder's rung) was in it or not as the last frame's jitter had it and
     lost its history every few frames (the weapon and the sky are
     at the far distance in the pyramid, so what the weapon covered takes
-    none either). The history is read with Catmull-Rom (5 bilinear taps; at
+    none either). The history is read with Catmull-Rom (5 bilinear taps,
+    kept between the views' outer texel centers: past the views' edge,
+    which the history doesn't hold, the edge repeats; at
     a texel's center within 1/1024, a still camera, the texel alone since
     Plan 49: Catmull-Rom's weights are 0, 1, 0, 0 there,
     `vkt.linearSampler`), clipped in YCoCg toward the box of mean ± the
@@ -9715,6 +9759,10 @@ selects the sample count (see Implementation notes).
     `r_temporalShow` 9 and 10 (the composite reads what the queue would
     still be writing) and `r_aoNormals` (the occlusion then reads the
     scene's normals, the graphics queue's); switching drains first.
+    The semaphores don't order two frames' compute submissions, so each
+    compute command buffer begins with a barrier after the queue's work
+    before it: the last frame's compute wrote the history this one reads,
+    and reads what this one writes.
     `vkinfo`'s gpu frame no longer sees the occlusion (it times the
     graphics command buffers): compare wall time. Still frames match the
     synchronous path's within a level (the converged occlusion of two

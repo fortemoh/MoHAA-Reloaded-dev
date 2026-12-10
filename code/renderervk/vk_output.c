@@ -41,7 +41,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "vk_local.h"
 
-extern SDL_Window *SDL_window;
 
 vkOutput_t	vko;
 
@@ -210,7 +209,8 @@ static float vk_sdlLevel = 1.0f, vk_sdlHeadroom = 1.0f;	// SDL's last values, fo
 // SDL's state of the window; white and peak in nits (what SDL reports or
 // the defaults; the cvars apply in VK_OutputUpdate)
 static qboolean VK_WindowHdr( float *white, float *peak ) {
-	SDL_PropertiesID props = SDL_window ? SDL_GetWindowProperties( SDL_window ) : 0;
+	// read with the window: this runs on the render thread too (r_smp)
+	SDL_PropertiesID props = VK_GetWindowProperties( );
 	qboolean hdr = qfalse;
 	float level = 1.0f, headroom = 1.0f;
 

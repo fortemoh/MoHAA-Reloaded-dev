@@ -302,15 +302,6 @@ void CL_AddCgameCommand( const char *cmdName ) {
 	Cmd_AddCommand( cmdName, NULL );
 }
 
-/*
-=====================
-CL_CgameError
-=====================
-*/
-void CL_CgameError( const char *string ) {
-	Com_Error( ERR_DROP, "%s", string );
-}
-
 
 /*
 =====================
@@ -558,16 +549,6 @@ void CL_CG_AddReliableCommand(const char* cmd)
 
 /*
 ====================
-CL_R_AddPolyToScene
-====================
-*/
-void CL_R_AddPolyToScene( qhandle_t hShader, int numVerts, const polyVert_t *verts )
-{
-	re.AddPolyToScene( hShader, numVerts, verts, 1 );
-}
-
-/*
-====================
 CL_GetShaderPointer
 ====================
 */
@@ -598,14 +579,6 @@ void CL_ShutdownCGame( void ) {
 	}
 
 	Z_FreeTags( TAG_CGAME );
-}
-
-static int	FloatAsInt( float f ) {
-	int		temp;
-
-	*(float *)&temp = f;
-
-	return temp;
 }
 
 /*
@@ -1089,15 +1062,6 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 	cge->CG_CleanUpTempModels();
 }
 
-/*
-=====================
-CL_CGame2D
-=====================
-*/
-void CL_CGame2D( stereoFrame_t stereo ) {
-	cge->CG_Draw2D();
-}
-
 
 /*
 =================
@@ -1213,13 +1177,6 @@ void CL_FirstSnapshot( void ) {
 		Cvar_Set( "activeAction", "" );
 	}
 
-#ifdef USE_MUMBLE
-	if ((cl_useMumble->integer) && !mumble_islinked()) {
-		int ret = mumble_link(CLIENT_WINDOW_TITLE);
-		Com_Printf("Mumble: Linking to Mumble application %s\n", ret==0?"ok":"failed");
-	}
-#endif
-
 #ifdef USE_VOIP
 	if (!clc.voipCodecInitialized) {
 		int i;
@@ -1258,6 +1215,38 @@ CL_UpdateSnapFlags
 */
 void CL_UpdateSnapFlags( void ) {
 	lastSnapFlags = cl.snap.snapFlags;
+}
+
+/*
+==================
+CL_ServerTimeNow
+
+The server time of this frame, as CL_SetCGameTime takes it (which comes after
+CL_SendCmd): the cl_movefps grid's clock, so that no usercmd waits for the
+frame after the one it is due in
+==================
+*/
+int CL_ServerTimeNow( void ) {
+	// cl_timeNudge is a user adjustable cvar that allows more
+	// or less latency to be added in the interest of better
+	// smoothness or better responsiveness.
+	int tn, time;
+
+	tn = cl_timeNudge->integer;
+	if (tn<-30) {
+		tn = -30;
+	} else if (tn>30) {
+		tn = 30;
+	}
+
+	time = cls.realtime + cl.serverTimeDelta - tn;
+
+	// guarantee that time will never flow backwards, even if
+	// serverTimeDelta made an adjustment or cl_timeNudge was changed
+	if ( time < cl.oldServerTime ) {
+		time = cl.oldServerTime;
+	}
+	return time;
 }
 
 /*
@@ -1325,25 +1314,7 @@ void CL_SetCGameTime( void ) {
 		// cl_freezeDemo is used to lock a demo in place for single frame advances
 
 	} else {
-		// cl_timeNudge is a user adjustable cvar that allows more
-		// or less latency to be added in the interest of better
-		// smoothness or better responsiveness.
-		int tn;
-
-		tn = cl_timeNudge->integer;
-		if (tn<-30) {
-			tn = -30;
-		} else if (tn>30) {
-			tn = 30;
-		}
-
-		cl.serverTime = cls.realtime + cl.serverTimeDelta - tn;
-
-		// guarantee that time will never flow backwards, even if
-		// serverTimeDelta made an adjustment or cl_timeNudge was changed
-		if ( cl.serverTime < cl.oldServerTime ) {
-			cl.serverTime = cl.oldServerTime;
-		}
+		cl.serverTime = CL_ServerTimeNow();
 
 		// note if we are almost past the latest frame (without timeNudge),
 		// so we will try and adjust back a bit when the next snapshot arrives

@@ -27,48 +27,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../corepp/str.h"
 #include "../client/keycodes.h"
 
+// Changed: the chat window (F6) to All alone; team and private lines are say's
 void CG_MessageMode_f(void)
 {
     if (!cgs.gametype) {
         return;
     }
 
-    cgi.UI_ToggleDMMessageConsole(300);
-}
-
-void CG_MessageMode_All_f(void)
-{
-    if (!cgs.gametype) {
-        return;
-    }
-
     cgi.UI_ToggleDMMessageConsole(100);
-}
-
-void CG_MessageMode_Team_f(void)
-{
-    if (!cgs.gametype) {
-        return;
-    }
-
-    cgi.UI_ToggleDMMessageConsole(200);
-}
-
-void CG_MessageMode_Private_f(void)
-{
-    int clientNum;
-
-    if (!cgs.gametype) {
-        return;
-    }
-
-    clientNum = atoi(cgi.Argv(1));
-    if (clientNum < 1 || clientNum >= MAX_CLIENTS) {
-        cgi.Printf(HUD_MESSAGE_CHAT_WHITE "Message Error: %s is a bad client number\n", cgi.Argv(1));
-        return;
-    }
-
-    cgi.UI_ToggleDMMessageConsole(clientNum);
 }
 
 void CG_MessageSingleAll_f(void)

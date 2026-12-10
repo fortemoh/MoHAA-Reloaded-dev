@@ -1078,7 +1078,7 @@ const char	*CM_MapTime( void ) {
 
 	data = CM_EntityString();
 	if( !data || *data != '{' ) {
-		return NULL;
+		return "";
 	}
 
 	while( 1 )

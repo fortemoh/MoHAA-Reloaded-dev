@@ -147,7 +147,6 @@ public:
 
 private:
     void KeyEnter(void) override;
-    void TabComplete(void) override;
 
 public:
     UIDMConsole();

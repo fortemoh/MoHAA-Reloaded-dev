@@ -345,6 +345,12 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	} else {
 		MSG_ReadDeltaPlayerstate( msg, NULL, &newSnap.ps, cls.serverFrameTime);
 	}
+
+	// the player's client number indexes the per-client tables (the HUD's, cgame's): its field holds up to 255
+	if ( newSnap.ps.clientNum < 0 || newSnap.ps.clientNum >= MAX_CLIENTS ) {
+		Com_Error( ERR_DROP, "CL_ParseSnapshot: Invalid client number %d.", newSnap.ps.clientNum );
+		return;
+	}
 	// get normalized flags
 	newSnap.ps.pm_flags = CPT_NormalizePlayerStateFlags(newSnap.ps.net_pm_flags);
 	newSnap.ps.iViewModelAnim = CPT_NormalizeViewModelAnim(newSnap.ps.iNetViewModelAnim);
@@ -386,6 +392,12 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	// calculate ping time
 	for ( i = 0 ; i < PACKET_BACKUP ; i++ ) {
 		packetNum = ( clc.netchan.outgoingSequence - 1 - i ) & PACKET_MASK;
+		// a packet without a new usercmd (a reliable command's own) only
+		// repeats the last one: the ping counts from the packet that first
+		// carried it
+		if ( cl.outPackets[ packetNum ].p_cmdNumber == cl.outPackets[ ( packetNum - 1 ) & PACKET_MASK ].p_cmdNumber ) {
+			continue;
+		}
 		if ( cl.snap.ps.commandTime >= cl.outPackets[ packetNum ].p_serverTime ) {
 			cl.snap.ping = cls.realtime - cl.outPackets[ packetNum ].p_realtime;
 			break;
@@ -1086,7 +1098,7 @@ void CL_ParseServerMessage( msg_t *msg ) {
 		}
 
 		if ( cl_shownet->integer >= 2 ) {
-			if ( !svc_strings[cmd] ) {
+			if ( cmd < 0 || !svc_strings[cmd] ) {
 				Com_Printf( "%3i:BAD CMD %i\n", msg->readcount-1, cmd );
 			} else {
 				SHOWNET( msg, svc_strings[cmd] );

@@ -106,7 +106,8 @@ shape ring 2 $ui_hud_acc_ring 1
 shadow
 }
 
-// the ammo, each after the one before
+// the ammo, each after the one before (the spare after the clip, past the
+// divider: 24 + 2 + 10, so with no clip it starts where the clip does)
 resource
 Label
 {
@@ -128,7 +129,7 @@ name "ammosep"
 rect 700 42.5 2 19
 bgcolor 0 0 0 0
 borderstyle NONE
-enabledcvar ui_hud_ammo_on
+enabledcvar ui_hud_ammo_on&ui_hud_clip_on
 shape fill $ui_hud_acc_line 0.6
 shadow
 flowafter clip 24
@@ -146,7 +147,7 @@ textalign left
 linkcvar ui_hud_ammo
 colorcvar ui_hud_acc
 enabledcvar ui_hud_ammo_on
-flowafter ammosep 10
+flowafter clip 36
 }
 
 resource

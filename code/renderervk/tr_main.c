@@ -1250,7 +1250,7 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 		zDistance = MAX_SPRITE_DIST_SQUARED;
 	}
 
-	index = tr.refdef.numSpriteSurfs % MAX_SPRITES;
+	index = tr.refdef.numSpriteSurfs % MAX_SPRITESURFS;	// the array's size, which R_SortDrawSurfs clamps the count to
     tr.refdef.spriteSurfs[index].sort = (int)(MAX_SPRITE_DIST_SQUARED - zDistance) | (shader->sortedIndex << QSORT_SHADERNUM_SHIFT);
     tr.refdef.spriteSurfs[index].surface = surface;
     tr.refdef.numSpriteSurfs++;
@@ -1817,6 +1817,9 @@ void R_RenderView (viewParms_t *parms) {
 
 	// the lens flares' traces for this view, for the back end
 	R_FlareTraces();
+	// and the sun and lights of the entities it lights by sphere, chosen
+	// with traces too
+	R_SphereLights(firstDrawSurf);
 
     R_SortDrawSurfs(
 		tr.refdef.drawSurfs + firstDrawSurf, tr.refdef.numDrawSurfs - firstDrawSurf,

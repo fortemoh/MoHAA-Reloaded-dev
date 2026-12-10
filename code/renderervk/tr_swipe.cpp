@@ -90,14 +90,17 @@ RE_SwipePoint
 */
 void RE_SwipePoint(vec3_t point1, vec3_t point2, float time)
 {
-    rendswipe_t *swipe = &swipesOf[numswipesOf - 1];
+    rendswipe_t   *swipe = &swipesOf[numswipesOf - 1];
+    rswipepoint_t *point;
 
     if (swipe->numswipes >= MAX_SWIPE_POINTS) {
         return;
     }
 
-    VectorCopy(point1, swipe->swipes[swipe->numswipes - 1].points[0]);
-    VectorCopy(point2, swipe->swipes[swipe->numswipes - 1].points[1]);
+    point = &swipe->swipes[swipe->numswipes++];
+    VectorCopy(point1, point->points[0]);
+    VectorCopy(point2, point->points[1]);
+    point->time = time;
 }
 
 /*

@@ -1112,8 +1112,6 @@ void SV_Init (void)
 	sv_mapChecksum = Cvar_Get ("sv_mapChecksum", "", CVAR_ROM | CVAR_SERVERINFO);
 	sv_drawentities = Cvar_Get( "sv_drawentities", "1", 0 );
 	sv_deeptracedebug = Cvar_Get( "sv_deeptracedebug", "0", 0 );
-    sv_netprofile = Cvar_Get("sv_netprofile", "0", 0);
-    sv_netprofileoverlay = Cvar_Get("sv_netprofileoverlay", "0", 0);
     sv_netoptimize = Cvar_Get("sv_netoptimize", "0", 0);
 	sv_netoptimize_vistime = Cvar_Get("sv_netoptimize_vistime", "200", 0);
 	// Added in Reloaded: see SV_FatPVS

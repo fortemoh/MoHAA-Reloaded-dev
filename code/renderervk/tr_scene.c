@@ -257,6 +257,7 @@ void RE_AddRefEntityToScene( const refEntity_t *ent, int parentEntityNumber) {
 	backEndData->entities[r_numentities].e = *ent;
 	backEndData->entities[r_numentities].bLightGridCalculated = qfalse;
 	backEndData->entities[r_numentities].sphereCalculated = qfalse;
+	backEndData->entities[r_numentities].sphereLit = qfalse;
 	backEndData->entities[r_numentities].skinSerial = 0;
 
 	if (parentEntityNumber != ENTITYNUM_NONE)
@@ -588,6 +589,8 @@ void RE_RenderScene( const refdef_t *fd ) {
 	tr.refdef.drawSurfs = backEndData->drawSurfs;
 	tr.refdef.skelBones = backEndData->skelBones;
 	tr.refdef.skelMorphs = backEndData->skelMorphs;
+	// how its entities are lit by sphere (with the view and its flags)
+	R_SphereSetupScene( &tr.refdef );
 
     tr.refdef.numSpriteSurfs = r_firstSceneSpriteSurf;
     tr.refdef.spriteSurfs = backEndData->spriteSurfs;

@@ -869,6 +869,14 @@ void Projectile::Explode(Event *ev)
     Entity *owner;
     Entity *ignoreEnt = NULL;
 
+    // Fixed in Reloaded
+    //  Explode once: a grenade set off by another explosion (EV_Killed) is
+    //  only removed a frame later, and its own fuse or a touch can call this
+    //  again before then
+    if (deadflag == DEAD_DEAD) {
+        return;
+    }
+
     // Added in 2.0
     //  Remove immediately if the owner's team doesn't match
     if (!CheckTeams()) {

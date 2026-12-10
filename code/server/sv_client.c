@@ -89,7 +89,7 @@ void SV_GetChallenge(netadr_t from)
 	// it's also way more cool this way :)
 	if ( Sys_IsLANAddress( from ) ) {
 		challenge->pingTime = svs.time;
-		SV_NET_OutOfBandPrint( &svs.netprofile, from, "challengeResponse %i", challenge->challenge );
+		NET_OutOfBandPrint(NS_SERVER, from, "challengeResponse %i", challenge->challenge );
 		return;
 	}
 
@@ -97,7 +97,7 @@ void SV_GetChallenge(netadr_t from)
 		// mohaa below 2.0 doesn't handle gamespy key
 		// so send the challenge response directly
 		challenge->pingTime = svs.time;
-		SV_NET_OutOfBandPrint( &svs.netprofile, from, "challengeResponse %i", challenge->challenge);
+		NET_OutOfBandPrint(NS_SERVER, from, "challengeResponse %i", challenge->challenge);
 		return;
 	}
 
@@ -106,12 +106,12 @@ void SV_GetChallenge(netadr_t from)
 		// however, it could be an useful feature for a far future
 		// where players could be authenticated
 		challenge->pingTime = svs.time;
-		SV_NET_OutOfBandPrint( &svs.netprofile, from, "challengeResponse %i", challenge->challenge);
+		NET_OutOfBandPrint(NS_SERVER, from, "challengeResponse %i", challenge->challenge);
 		return;
 	}
 
 	// check client's cd key
-	SV_NET_OutOfBandPrint( &svs.netprofile, from, "getKey %s", challenge->gsChallenge);
+	NET_OutOfBandPrint(NS_SERVER, from, "getKey %s", challenge->gsChallenge);
 	challenge->pingTime = svs.time;
 }
 
@@ -158,21 +158,21 @@ void SV_AuthorizeIpPacket( netadr_t from ) {
 
 	if ( !Q_stricmp( s, "demo" ) ) {
 		// they are a demo client trying to connect to a real server
-		SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr, "print\nServer is not a demo server\n" );
+		NET_OutOfBandPrint(NS_SERVER, challengeptr->adr, "print\nServer is not a demo server\n" );
 		// clear the challenge record so it won't timeout and let them through
 		Com_Memset( challengeptr, 0, sizeof( *challengeptr ) );
 		return;
 	}
 	if ( !Q_stricmp( s, "accept" ) ) {
-		SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr,
+		NET_OutOfBandPrint(NS_SERVER, challengeptr->adr,
 			"challengeResponse %d %d %d", challengeptr->challenge, challengeptr->clientChallenge, com_protocol->integer);
 		return;
 	}
 	if ( !Q_stricmp( s, "unknown" ) ) {
 		if (!r) {
-			SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr, "print\nAwaiting CD key authorization\n" );
+			NET_OutOfBandPrint(NS_SERVER, challengeptr->adr, "print\nAwaiting CD key authorization\n" );
 		} else {
-			SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr, "print\n%s\n", r);
+			NET_OutOfBandPrint(NS_SERVER, challengeptr->adr, "print\n%s\n", r);
 		}
 		// clear the challenge record so it won't timeout and let them through
 		Com_Memset( challengeptr, 0, sizeof( *challengeptr ) );
@@ -181,9 +181,9 @@ void SV_AuthorizeIpPacket( netadr_t from ) {
 
 	// authorization failed
 	if (!r) {
-		SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr, "print\nSomeone is using this CD Key\n" );
+		NET_OutOfBandPrint(NS_SERVER, challengeptr->adr, "print\nSomeone is using this CD Key\n" );
 	} else {
-		SV_NET_OutOfBandPrint( &svs.netprofile, challengeptr->adr, "print\n%s\n", r );
+		NET_OutOfBandPrint(NS_SERVER, challengeptr->adr, "print\n%s\n", r );
 	}
 
 	// clear the challenge record so it won't timeout and let them through
@@ -390,10 +390,10 @@ void SV_DirectConnect( netadr_t from ) {
 	if(SV_IsBanned(&from, qfalse, banReason, sizeof(banReason)))
 	{
 		if(banReason[0]) {
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nYou are banned from this server.\nReason: %s\n", banReason);
+			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nYou are banned from this server.\nReason: %s\n", banReason);
             Com_DPrintf("    rejected connect due to banned IP for reason: %s\n", banReason);
 		} else {
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nYou are banned from this server.\n");
+			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nYou are banned from this server.\n");
             Com_DPrintf("    rejected connect due to banned IP (reason unspecified)\n");
 		}
 		return;
@@ -406,7 +406,7 @@ void SV_DirectConnect( netadr_t from ) {
 		// Added in 2.30
 		//  Only allow breakthrough clients when targeting mohaab
 		if (strcmp(clientType, "Breakthrough")) {
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nRequires Medal of Honor Allied Assault Breakthrough\n");
+			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nRequires Medal of Honor Allied Assault Breakthrough\n");
 			Com_DPrintf("    rejected connect - only Breakthrough clients allowed.\n");
 			return;
 		}
@@ -415,7 +415,7 @@ void SV_DirectConnect( netadr_t from ) {
     version = atoi(Info_ValueForKey(userinfo, "protocol"));
 
 	if (!com_target_demo->integer && SV_IsDemoClient(userinfo)) {
-        SV_NET_OutOfBandPrint(&svs.netprofile, from, "print\nThe Multiplayer Demo can not connect to full version games.\n");
+        NET_OutOfBandPrint(NS_SERVER, from, "print\nThe Multiplayer Demo can not connect to full version games.\n");
 		Com_DPrintf("    rejected connect from version %i\n", version);
 		return;
     }
@@ -433,7 +433,7 @@ void SV_DirectConnect( netadr_t from ) {
 	{
 		if(version != com_protocol->integer)
 		{
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nServer uses protocol version %i "
+			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer uses protocol version %i "
 					   "(yours is %i).\n", com_protocol->integer, version);
 			Com_DPrintf("    rejected connect from version %i\n", version);
 			return;
@@ -466,7 +466,7 @@ void SV_DirectConnect( netadr_t from ) {
 	else
 		ip = (char *)NET_AdrToString( from );
 	if( ( strlen( ip ) + strlen( userinfo ) + 4 ) >= MAX_INFO_STRING ) {
-		SV_NET_OutOfBandPrint( &svs.netprofile, from,
+		NET_OutOfBandPrint(NS_SERVER, from,
 			"droperror\nUserinfo string length exceeded.  "
 			"Try removing setu cvars from your config.\n" );
         Com_DPrintf("%s:rejected, userinfo string length exceeded\n", ip);
@@ -491,7 +491,7 @@ void SV_DirectConnect( netadr_t from ) {
 
 		if (i == MAX_CHALLENGES)
 		{
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "print\nNo or bad challenge for your address.\n" );
+			NET_OutOfBandPrint(NS_SERVER, from, "print\nNo or bad challenge for your address.\n" );
 			return;
 		}
 	
@@ -508,13 +508,13 @@ void SV_DirectConnect( netadr_t from ) {
 		// never reject a LAN client based on ping
 		if ( !Sys_IsLANAddress( from ) ) {
 			if ( sv_minPing->value && ping < sv_minPing->value ) {
-				SV_NET_OutOfBandPrint( &svs.netprofile, from, "print\nServer is for high pings only\n" );
+				NET_OutOfBandPrint(NS_SERVER, from, "print\nServer is for high pings only\n" );
 				Com_DPrintf ("Client %i rejected on a too low ping\n", i);
 				challengeptr->wasrefused = qtrue;
 				return;
 			}
 			if ( sv_maxPing->value && ping > sv_maxPing->value ) {
-				SV_NET_OutOfBandPrint( &svs.netprofile, from, "print\nServer is for low pings only\n" );
+				NET_OutOfBandPrint(NS_SERVER, from, "print\nServer is for low pings only\n" );
 				Com_DPrintf ("Client %i rejected on a too high ping\n", i);
 				challengeptr->wasrefused = qtrue;
 				return;
@@ -597,7 +597,7 @@ void SV_DirectConnect( netadr_t from ) {
 			}
 		}
 		else {
-			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nServer is full\n" );
+			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer is full\n" );
 			Com_DPrintf ("Rejected a connection.\n");
 			return;
 		}
@@ -636,7 +636,7 @@ gotnewcl:
 	// get the game a chance to reject this connection or modify the userinfo
 	denied = ge->ClientConnect( clientNum, qtrue, qfalse );
 	if ( denied ) {
-		SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\n%s\n", denied );
+		NET_OutOfBandPrint(NS_SERVER, from, "droperror\n%s\n", denied );
 		Com_DPrintf ( "Game rejected a connection: %s.\n", denied );
 		return;
 	}
@@ -661,12 +661,8 @@ gotnewcl:
 
 	SV_UserinfoChanged( newcl );
 
-	if (sv_netprofile->integer) {
-		SV_NET_UpdateClientNetProfileInfo(&newcl->netprofile, newcl->rate);
-	}
-
 	// send the connect packet to the client
-	SV_NET_OutOfBandPrint( &svs.netprofile, from, "connectResponse %d", challenge);
+	NET_OutOfBandPrint(NS_SERVER, from, "connectResponse %d", challenge);
 
 	Com_DPrintf( "Going from CS_FREE to CS_CONNECTED for %s\n", newcl->name );
 
@@ -2215,8 +2211,7 @@ void SV_KickClientForReason(client_t *cl, const char *reason)
 {
     if (reason) {
         // Send the kick message to the client
-        SV_NET_OutOfBandPrint(
-            &svs.netprofile, cl->netchan.remoteAddress, "droperror\nKicked from server for:\n%s", reason
+        NET_OutOfBandPrint(NS_SERVER, cl->netchan.remoteAddress, "droperror\nKicked from server for:\n%s", reason
         );
 
         // Print the kick to all clients
@@ -2225,7 +2220,7 @@ void SV_KickClientForReason(client_t *cl, const char *reason)
         SV_DropClient(cl, va("was kicked for %s", reason));
     } else {
         // Send the kick message to the client
-        SV_NET_OutOfBandPrint(&svs.netprofile, cl->netchan.remoteAddress, "droperror\nKicked from server");
+        NET_OutOfBandPrint(NS_SERVER, cl->netchan.remoteAddress, "droperror\nKicked from server");
 
         // Print the kick to all clients
         SV_SendServerCommand(NULL, "print \"" HUD_MESSAGE_CHAT_WHITE "%s was kicked\n\"", cl->name);

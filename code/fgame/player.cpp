@@ -3065,7 +3065,12 @@ void Player::Dead(Event *ev)
 
     if (g_gametype->integer != GT_SINGLE_PLAYER) {
         if (dmManager.AllowRespawn()) {
-            respawn_time = level.time + 1.0f;
+            //
+            // Changed in OPM (SD-103)
+            //  Stock waits another second here. The death animation
+            //  that has just ended is the wait.
+            //
+            respawn_time = level.time;
         } else {
             respawn_time = level.time + 2.0f;
         }
@@ -4355,8 +4360,11 @@ void Player::ClientInactivityTimer(void)
         return;
     }
 
+    // Fixed in Reloaded
+    //  Only a player in play is moved: not a spectator still on a team
+    //  (dead until the next round or respawn wave, or joined too late)
     if (g_inactivespectate->integer && client->lastActiveTime < level.inttime - g_inactivespectate->integer * 1000
-        && !m_bSpectator) {
+        && !IsSpectator()) {
         PostEvent(EV_Player_Spectator, 0);
         return;
     }
@@ -4391,7 +4399,10 @@ void Player::ClientInactivityTimer(void)
         }
     }
 
-    if (g_inactivespectate->integer && dm_team != TEAM_SPECTATOR) {
+    // Fixed in Reloaded
+    //  Warn the players the check above moves: a spectator following a teammate
+    //  is still on that team, so dm_team alone took them for a player in play
+    if (g_inactivespectate->integer && !IsSpectator()) {
         static struct {
             int iLevel;
             int iTime;
@@ -7252,6 +7263,12 @@ void Player::CopyStats(Player *player)
     client->ps.pm_flags |= PMF_NO_PREDICTION;
 
     // Added in Reloaded
+    //  On a ladder, the ladder's move type, as in their own snapshot: the cgame's ladder view goes by it
+    //  (the eye's pivot and the arms on the rungs: CG_OffsetFirstPersonView, PmoveAdjustAngleSettings_Client).
+    //  Only that one: this spectator's own moves set theirs back first thing (ClientMove)
+    client->ps.pm_type = player->client->ps.pm_type == PM_CLIMBWALL ? PM_CLIMBWALL : GetMovePlayerMoveType();
+
+    // Added in Reloaded
     //  Show who is being watched, through the HUD's player info (name and health)
     client->ps.stats[STAT_INFOCLIENT] = player->edict - g_entities;
     if (player->max_health > 0) {
@@ -9984,6 +10001,21 @@ void Player::Disconnect(void)
     //     }
 }
 
+/*
+====================
+IsVoteTextSafe
+
+Added: a vote's command runs in the server's command buffer when the vote
+passes, so the text a player gives must not end it and start another, as a
+';', a line break or a block comment would (the buffer starts a new command
+right after a block comment's end).
+====================
+*/
+static bool IsVoteTextSafe(const char *text)
+{
+    return !strpbrk(text, ";\n\r") && !strstr(text, "/*");
+}
+
 void Player::CallVote(Event *ev)
 {
     str arg1;
@@ -9999,7 +10031,7 @@ void Player::CallVote(Event *ev)
         return;
     }
 
-    if (level.m_voteTime != 0.0f) {
+    if (level.m_voteTime != 0.0f || level.m_nextVoteTime) {
         HUDPrint(va("%s\n", gi.LV_ConvertString("A vote is already in progress.")));
         return;
     }
@@ -10052,7 +10084,7 @@ void Player::CallVote(Event *ev)
     }
 
     if (!atoi(arg1.c_str())) {
-        if (strchr(arg1.c_str(), ';') || strchr(arg2.c_str(), ';')) {
+        if (!IsVoteTextSafe(arg1.c_str()) || !IsVoteTextSafe(arg2.c_str())) {
             HUDPrint(va("%s\n", gi.LV_ConvertString("Invalid vote string.")));
             return;
         }
@@ -10099,15 +10131,6 @@ void Player::CallVote(Event *ev)
                 HUDPrint(va("%s %s\n", arg2.c_str(), gi.LV_ConvertString("is not a valid player name to kick.")));
                 return;
             }
-        } else if (!Q_stricmp(arg1.c_str(), "map") && *sv_nextmap->string) {
-            level.m_voteString = va("%s %s; set next map \"%s\"", arg1.c_str(), arg2.c_str(), arg2.c_str());
-        } else {
-            level.m_voteString = va("%s %s", arg1.c_str(), arg2.c_str());
-        }
-
-        if (level.m_nextVoteTime) {
-            level.m_nextVoteTime = 0;
-            gi.SendConsoleCommand(va("%s", level.m_voteString.c_str()));
         }
 
         if (!Q_stricmp(arg1.c_str(), "g_gametype")) {
@@ -10211,7 +10234,7 @@ void Player::CallVote(Event *ev)
             );
             break;
         case VOTE_OPTION_TEXT:
-            if (strchr(arg2.c_str(), ';')) {
+            if (!IsVoteTextSafe(arg2.c_str())) {
                 HUDPrint(va("%s\n", gi.LV_ConvertString("Invalid vote text entered.")));
                 return;
             }

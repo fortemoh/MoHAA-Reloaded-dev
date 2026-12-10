@@ -984,9 +984,6 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     //
     // cg_ui.cpp
     void CG_MessageMode_f(void);
-    void CG_MessageMode_All_f(void);
-    void CG_MessageMode_Team_f(void);
-    void CG_MessageMode_Private_f(void);
     void CG_MessageSingleAll_f(void);
     void CG_MessageSingleTeam_f(void);
     void CG_MessageSingleClient_f(void);

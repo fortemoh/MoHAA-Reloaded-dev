@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_commands.h"
 #include "cg_specialfx.h"
+#include "cg_viewkick.h"
 #include "scriptexception.h"
 #include "../corepp/tiki.h"
 #include "cg_archive.h"
@@ -5940,6 +5941,26 @@ void ClientGameCommandManager::EventViewKick(Event *ev)
         cg.viewkickMaxDecay = ev->GetFloat(11);
     } else {
         cg.viewkickMaxDecay = 25.0;
+    }
+
+    // Added: a shot whose kick is kept on the server's clock (cg_viewkick.c)
+    {
+        vkParams_t p;
+
+        p.vkmin[0]        = vkmin[0];
+        p.vkmax[0]        = vkmax[0];
+        p.vkmin[1]        = vkmin[1];
+        p.vkmax[1]        = vkmax[1];
+        p.recenter        = cg.viewkickRecenter;
+        p.pattern         = sPattern == "T" ? 1 : sPattern == "V" ? 2 : 0;
+        p.pitchMax        = fPitchMax;
+        p.yawMax          = fYawMax;
+        p.scatterPitchMax = fScatterPitchMax;
+        p.minDecay        = cg.viewkickMinDecay;
+        p.maxDecay        = cg.viewkickMaxDecay;
+        if (CG_ViewKick_Event(&p)) {
+            return;
+        }
     }
 
     cg.viewkick[0] += vkmin[0] + random() * (vkmax[0] - vkmin[0]);

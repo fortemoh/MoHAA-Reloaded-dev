@@ -51,15 +51,6 @@ Event W_FrameChanged
     "Specifies that the frame has changed." 
 );
 
-Event W_OriginChanged
-(
-    "origin_changed",
-    EV_DEFAULT,
-    NULL,
-    NULL,
-    "Specifies that the origin f the widget has changed." 
-);
-
 Event W_Activated
 (
     "activated",
@@ -121,15 +112,6 @@ Event W_RealignWidget
     NULL,
     NULL,
     "Specifies that the widget has been realigned." 
-);
-
-Event W_Draw
-(
-    "draw_widget",
-    EV_DEFAULT,
-    NULL,
-    NULL,
-    "Draw the widget." 
 );
 
 Event EV_Layout_Rect

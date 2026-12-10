@@ -437,7 +437,7 @@ void AuthenticateCallback(int gameid, int localid, int authenticated, char *errm
         challenge->cdkeyState = CDKS_AUTHENTICATED;
         challenge->pingTime   = svs.time;
 
-        SV_NET_OutOfBandPrint(&svs.netprofile, challenge->adr, "challengeResponse %i", challenge->challenge);
+        NET_OutOfBandPrint(NS_SERVER, challenge->adr, "challengeResponse %i", challenge->challenge);
     } else {
         char buf[32];
 
@@ -457,7 +457,7 @@ void AuthenticateCallback(int gameid, int localid, int authenticated, char *errm
         Com_Printf("%s failed cdkey authorization\n", buf);
         challenge->cdkeyState = CDKS_FAILED;
         // tell the client about the reason
-        SV_NET_OutOfBandPrint(&svs.netprofile, challenge->adr, "droperror\nServer rejected connection:\n%s", errmsg);
+        NET_OutOfBandPrint(NS_SERVER, challenge->adr, "droperror\nServer rejected connection:\n%s", errmsg);
     }
 }
 
@@ -494,11 +494,11 @@ void SV_GamespyAuthorize(netadr_t from, const char *response)
             Com_DPrintf("authorize server timed out\n");
             challenge->cdkeyState = CDKS_AUTHENTICATED;
             challenge->pingTime   = svs.time;
-            SV_NET_OutOfBandPrint(&svs.netprofile, from, "challengeResponse %i", challenge->challenge);
+            NET_OutOfBandPrint(NS_SERVER, from, "challengeResponse %i", challenge->challenge);
         }
         break;
     case CDKS_AUTHENTICATED:
-        SV_NET_OutOfBandPrint(&svs.netprofile, from, "challengeResponse %i", challenge->challenge);
+        NET_OutOfBandPrint(NS_SERVER, from, "challengeResponse %i", challenge->challenge);
         break;
     case CDKS_FAILED:
         // authentication server told the cdkey was invalid
@@ -513,7 +513,7 @@ void SV_GamespyAuthorize(netadr_t from, const char *response)
         );
         Com_Printf("%s failed cdkey authorization\n", buf);
         // reject the client
-        SV_NET_OutOfBandPrint(&svs.netprofile, from, "droperror\nServer rejected connection:\nInvalid CD Key");
+        NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer rejected connection:\nInvalid CD Key");
         break;
     default:
         break;

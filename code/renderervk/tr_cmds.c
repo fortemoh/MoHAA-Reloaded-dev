@@ -388,6 +388,11 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	R_ProcessReadbacks();
 	// r_hdrOutputActive and a refused calibration (Omaha's)
 	vk_output_publish();
+	// the window's size for this frame, read here on the main thread (r_smp:
+	// the render thread makes the swapchain)
+	vk_update_window();
+	// GPU skinning turned on since the frame before
+	R_SkinBeginFrame();
 
 	// the UI also draws between frames (when a menu is pushed): drawn before
 	// the frame begins, as each of those draws was
@@ -574,6 +579,13 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	cmd->frameToken = ri.FrameToken();
 
 	R_IssueRenderCommands( qtrue );
+	// the window's part of the frame's end (VKimp_EndFrame: the gamma ramp
+	// with the focus, a fullscreen toggle) here, on the main thread: SDL's
+	// window calls and the input IN_Restart reopens are the main thread's.
+	// Without a back end (r_skipBackEnd) no frame was presented, as before
+	if ( !r_skipBackEnd->integer ) {
+		VKimp_EndFrame();
+	}
 	vk_probe_frame_end();
 	R_2DListsEndFrame();
 

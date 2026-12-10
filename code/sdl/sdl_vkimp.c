@@ -473,7 +473,9 @@ success:
 ===============
 VKimp_EndFrame
 
-Handles fullscreen toggling once the frame has been presented
+The window's part of the frame's end, on the main thread (RE_EndFrame): the
+gamma ramp with the focus, and a fullscreen toggle once the frame was
+presented (r_smp: once the render thread is done with it)
 ===============
 */
 void VKimp_EndFrame( void )
@@ -501,6 +503,9 @@ void VKimp_EndFrame( void )
 
 		if( needToToggle )
 		{
+			// r_smp: the render thread done with the window it presents to
+			R_FrontEndSync( );
+
 			// the closest display mode, as when the window is made
 			// fullscreen, and the change waited for, as SDL 2 did
 			if( r_fullscreen->integer )

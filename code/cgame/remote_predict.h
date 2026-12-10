@@ -44,6 +44,11 @@ extern "C" {
 #define RP_HISTORY    16
 #define RP_PATH_STEP  8   // ms per simulated command
 #define RP_PATH_STEPS 40  // so paths reach 320 ms
+// A jump (Added): mike_legs.st's jump states start the takeoff animation and
+// give the jump its speed that much later ("commanddelay 0.05 jump 56"), so the
+// snapshot with the animation tells of the jump before the player leaves the ground
+#define RP_JUMP_DELAY  50 // ms
+#define RP_JUMP_HEIGHT 56 // units: the speed is sqrt(2 * gravity * height)
 
 // legs animation classes and key directions (RP_ClassifyAnim)
 enum { RPL_NONE, RPL_IDLE, RPL_MOVE, RPL_JUMP, RPL_FALL, RPL_LAND, RPL_WALLRUN, RPL_DEAD, RPL_OTHER };
@@ -54,6 +59,7 @@ typedef struct {
     int dir;
     int crouch;
     int run;
+    int takeoff; // a jump's takeoff animation
 } rpAnim_t;
 
 // Classifies a player animation by name, from the right: <prefix>_<stand|crouch>_<run|walk>_<dir>
@@ -82,6 +88,7 @@ typedef struct {
     rpObs_t obs;
     int     W;     // wish speed (horizontal share) for these keys
     int     air;
+    int     jumpIn; // ms until a jump just announced gets its speed (0: none), see RP_JUMP_DELAY
     int     trans; // the step from the previous record is usable for key inference
     int     key;   // inferred keys index (-1 unknown)
     int     sw;    // ms into the interval where the keys switched (0 = held)
@@ -119,6 +126,83 @@ const rpRecord_t *RP_Newest(const rpPlayer_t *p);
 // does it (exposed for tests). st = x, y, vx, vy.
 void RP_PmoveStep(float st[4], int msec, int forwardmove, int rightmove, float yaw, int speed, int oldCmdScale);
 
+/*
+ * Pose (Added): the server judges a shot on the player's bones as they are on
+ * its frame, so the pose is predicted to the same time as the position. Each
+ * part is run on by the server's own rule from the last two snapshots.
+ */
+
+// one animation slot of a snapshot
+typedef struct {
+    int   index;  // animation, -1 none
+    float time;   // seconds into it
+    float weight;
+} rpSlot_t;
+
+// The lean horizonMsec after cur (degrees; prev is the lean a snapshot before),
+// by bg_pmove's rules: one still growing has its key held and goes on to
+// leanMax, one shrinking was let go and recovers, one unchanged stays.
+float RP_PredictLean(
+    float prev, float cur, float horizonMsec, float leanMax, float leanAdd, float leanSpeed, float leanRecoverSpeed
+);
+// The weights of a crossblending pair of slots (a player's legs are 0 and 1,
+// the torso 2 and 3) aheadMsec after cur; prev is the pair a server frame
+// before. The server moves a crossblend by the same amount each frame from the
+// frame it starts on, so the step between two snapshots is its speed.
+void RP_PredictBlend(const rpSlot_t prev[2], const rpSlot_t cur[2], int frameMsec, float aheadMsec, float out[2]);
+// How far into its animation a slot is aheadMsec after cur (prev: the slot a
+// server frame before, or NULL). length is the animation's, loop whether it
+// repeats.
+float RP_PredictAnimTime(
+    const rpSlot_t *prev, const rpSlot_t *cur, int frameMsec, float aheadMsec, float length, int loop
+);
+
+// The legs slot (0 or 1) that holds a player's newest animation in a snapshot:
+// the one whose animation just changed, else the one whose weight is rising,
+// else the heavier one. lastIndex and lastWeight are the snapshot before's
+// (lastIndex NULL: there is none), lastSlot what this gave for it. A slot the
+// server has just emptied (a crossblend over: the animation gone, no weight
+// left) has changed too, but is not the newest.
+int RP_NewestLegs(
+    const int index[2], const float weight[2], const int *lastIndex, const float *lastWeight, int lastSlot
+);
+
+// Whether a pair of legs animations (a snapshot's slots 0 and 1, with their
+// weights) is a change of direction under way: both carry weight and both are
+// a run or a walk, in different directions. The legs are then left at the time
+// stock draws (CG_RP_PoseModel says why).
+int RP_LegsTurning(const rpAnim_t *a, float weightA, const rpAnim_t *b, float weightB);
+// Whether a pair of legs slots is one run or walk alone: one of them carries
+// weight and it is a run or a walk.
+int RP_LegsAlone(const rpAnim_t *a, float weightA, const rpAnim_t *b, float weightB);
+
+// The rhythm of a player's changes of direction: which way the legs run, since
+// when, and how long they ran the way before. A player dodging left and right
+// switches again after about as long as the last time, and a switch can't be
+// seen for about the lead after it is made (CG_RP_PoseModel says what follows).
+typedef struct {
+    int dir;   // RPD_* the legs run, RPD_NONE while they don't
+    int since; // server time of the snapshot that first showed it
+    int hold;  // ms the way before it was kept, 0 when none is known
+} rpRhythm_t;
+
+// feeds the newest legs animation of a snapshot
+void RP_RhythmObserve(rpRhythm_t *r, int serverTime, const rpAnim_t *newest);
+// Whether the player's next change of direction is due and could not be seen
+// yet: heldMsec, how long the legs have run this way at the time the pose is
+// drawn for, is past the last hold, by no more than the pose is drawn ahead of
+// the newest snapshot (aheadMsec) and a server frame. After that a switch made
+// on time would have shown, so the player is holding on.
+int RP_RhythmDue(const rpRhythm_t *r, float heldMsec, float aheadMsec, int frameMsec);
+// How far the time shown is from the one wanted now in an animation (seconds,
+// shown less now): the shorter way round one that repeats.
+float RP_AnimTimeGap(float shown, float now, float length, int loop);
+// Whether a slot that was drawn with one animation now has another (or none):
+// the one drawn then fades out in a spare slot instead of vanishing, and the
+// new one comes in from nothing. A slot drawn empty or all but weightless has
+// nothing to fade out.
+int RP_SlotReplaced(int shownAnim, float shownWeight, int anim);
+
 // Server-wide learning: the steady speeds players reach tell the run speed of
 // each weapon and which PM_CmdScale the server runs.
 typedef struct {
@@ -147,6 +231,40 @@ void RP_LeadReset(rpLead_t *l);
 void RP_LeadPush(rpLead_t *l, int serverTime, int commandTime, int nextCmdTime);
 // the mean time from a command's serverTime to the frame that runs it, or -1
 float RP_LeadMean(const rpLead_t *l, int frameMsec);
+
+// The shooter's lead measured on commands that really went out: for each drawn
+// frame, the picture that was on screen when a click could have been read and
+// the command that would have carried it. The snapshot that first shows that
+// command run is when such a click fires.
+#define RP_CLICKS 2048
+
+typedef struct {
+    int picture; // the time of the picture on screen
+    int stamp;   // the serverTime of the command that carries the click
+    int early;   // how much sooner than that command the sub-grid's goes out (ms)
+    int msec;    // how long the picture was on screen: its weight
+} rpClick_t;
+
+typedef struct {
+    rpClick_t clicks[RP_CLICKS];
+    int       head, tail;
+    int       lastPicture, lastCmd; // of the frame before, RP_ClickFrame's caller's
+    int       frameMsec;            // the server's frame, RP_ClickAck's caller's; 0 unknown
+    int       lastAck;              // the serverTime of the snapshot before
+    float     mean[64];             // a snapshot's clicks
+    float     weight[64];
+    int       count, next;
+} rpClickLead_t;
+
+void RP_ClickReset(rpClickLead_t *l);
+// a frame: a click read in it is stamped so; returns 0 when it is refused
+int RP_ClickPush(rpClickLead_t *l, const rpClick_t *c);
+// a snapshot of serverTime that has run our commands up to commandTime. One
+// that comes more than a server frame (l->frameMsec) after the one before
+// measures nothing: a frame between them ran some of these commands
+void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime);
+// the time from the picture to the frame that fires, the mean of the recent snapshots, or -1
+float RP_ClickMean(const rpClickLead_t *l);
 
 #ifdef __cplusplus
 }

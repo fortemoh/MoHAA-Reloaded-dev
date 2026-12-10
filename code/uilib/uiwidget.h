@@ -409,7 +409,6 @@ public:
 extern Event W_Destroyed;
 extern Event W_SizeChanged;
 extern Event W_FrameChanged;
-extern Event W_OriginChanged;
 extern Event W_Activated;
 extern Event EV_Widget_Activate;
 extern Event W_Deactivated;
@@ -417,7 +416,6 @@ extern Event EV_Widget_Hide;
 extern Event EV_Widget_Enable;
 extern Event EV_Widget_Disable;
 extern Event W_RealignWidget;
-extern Event W_Draw;
 extern Event EV_Layout_Rect;
 extern Event EV_Layout_Name;
 extern Event EV_Layout_Title;

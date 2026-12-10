@@ -398,17 +398,6 @@ void S_BeginRegistration()
 
 /*
 ==============
-S_DefaultSound
-==============
-*/
-void S_DefaultSound(sfx_t *sfx)
-{
-    sfx->data = NULL;
-    sfx->iFlags |= SFX_FLAG_DEFAULT_SOUND;
-}
-
-/*
-==============
 S_IsSoundRegistered
 ==============
 */

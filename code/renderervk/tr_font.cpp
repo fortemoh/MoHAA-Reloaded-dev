@@ -55,6 +55,12 @@ void R_ShutdownFont() {
         header_sgl = &s_loadedFonts_sgl[i];
         memset(header_sgl, 0, sizeof(*header_sgl));
     }
+
+    // Added: emptied with the tables, so a renderer that stays loaded (a
+    // dlclose need not unload it) fills the same slots again; every user
+    // loads its fonts again after a vid_restart
+    s_numLoadedFonts = 0;
+    s_numLoadedFonts_sgl = 0;
 }
 
 void R_SetFontHeightScale(float scale)
@@ -146,7 +152,7 @@ fontheader_sgl_t* R_LoadFont_sgl(const char* name)
         }
     }
 
-    if (s_numLoadedFonts >= MAX_LOADED_FONTS)
+    if (s_numLoadedFonts_sgl >= MAX_LOADED_FONTS)
     {
         ri.Printf(PRINT_WARNING, "LoadFont: Too many fonts loaded!  Couldn't load %s\n", name);
         return NULL;
@@ -509,6 +515,26 @@ fontheader_t* R_LoadFont(const char* name) {
     strcpy(header->name, name);
     s_numLoadedFonts++;
     return header;
+}
+
+/*
+=============
+R_ReloadFontShaders
+
+At a registration (RE_BeginRegistration), once the shaders are made again:
+every font's shaders, which the map load left to be loaded again
+(r_sequencenumber), loaded here on the main thread with the render thread
+idle. Not at a string's draw: with r_smp the render thread draws the
+strings of a kept 2D list, and R_FindShader is the main thread's
+=============
+*/
+void R_ReloadFontShaders(void)
+{
+    int i;
+
+    for (i = 0; i < s_numLoadedFonts_sgl; i++) {
+        R_LoadFontShader(&s_loadedFonts_sgl[i]);
+    }
 }
 
 void R_LoadFontShader(fontheader_sgl_t* font)
@@ -995,8 +1021,8 @@ float R_GetFontStringWidth_sgl(const fontheader_sgl_t* font, const char* s)
 
     for (i = 0; s[i]; i++)
     {
-        int indirected;
-        char c = *s;
+        int           indirected;
+        unsigned char c = (unsigned char)s[i];
 
         if (c == '\t')
         {

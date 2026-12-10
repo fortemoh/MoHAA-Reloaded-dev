@@ -37,7 +37,6 @@ qboolean chat_team;
 
 int chat_playerNum;
 
-qboolean key_overstrikeMode;
 
 int    anykeydown;
 qkey_t keys[MAX_KEYS];
@@ -355,30 +354,6 @@ void Message_Key(int key)
 }
 
 //============================================================================
-
-qboolean Key_GetOverstrikeMode(void)
-{
-    return key_overstrikeMode;
-}
-
-void Key_SetOverstrikeMode(qboolean state)
-{
-    key_overstrikeMode = state;
-}
-
-/*
-===================
-Key_IsDown
-===================
-*/
-qboolean Key_IsDown(int keynum)
-{
-    if (keynum < 0 || keynum >= MAX_KEYS) {
-        return qfalse;
-    }
-
-    return keys[keynum].down;
-}
 
 /*
 ===================
@@ -772,8 +747,7 @@ Key_Bind_f
 */
 void Key_Bind_f(void)
 {
-    int  i, c, b;
-    char cmd[1024];
+    int c, b;
 
     c = Cmd_Argc();
 
@@ -796,16 +770,7 @@ void Key_Bind_f(void)
         return;
     }
 
-    // copy the rest of the command line
-    cmd[0] = 0; // start out with a null string
-    for (i = 2; i < c; i++) {
-        strcat(cmd, Cmd_Argv(i));
-        if (i != (c - 1)) {
-            strcat(cmd, " ");
-        }
-    }
-
-    Key_SetBinding(b, cmd);
+    Key_SetBinding(b, Cmd_ArgsFrom(2));
 }
 
 /*
@@ -815,8 +780,7 @@ Key_AltBind_f
 */
 void Key_AltBind_f(void)
 {
-    int  i, c, b;
-    char cmd[1024];
+    int c, b;
 
     c = Cmd_Argc();
 
@@ -839,16 +803,7 @@ void Key_AltBind_f(void)
         return;
     }
 
-    // copy the rest of the command line
-    cmd[0] = 0; // start out with a null string
-    for (i = 2; i < c; i++) {
-        strcat(cmd, Cmd_Argv(i));
-        if (i != (c - 1)) {
-            strcat(cmd, " ");
-        }
-    }
-
-    Key_SetAltBinding(b, cmd);
+    Key_SetAltBinding(b, Cmd_ArgsFrom(2));
 }
 
 /*
@@ -858,8 +813,7 @@ Key_AltBind_f
 */
 void Key_CtrlBind_f(void)
 {
-    int  i, c, b;
-    char cmd[1024];
+    int c, b;
 
     c = Cmd_Argc();
 
@@ -882,16 +836,7 @@ void Key_CtrlBind_f(void)
         return;
     }
 
-    // copy the rest of the command line
-    cmd[0] = 0; // start out with a null string
-    for (i = 2; i < c; i++) {
-        strcat(cmd, Cmd_Argv(i));
-        if (i != (c - 1)) {
-            strcat(cmd, " ");
-        }
-    }
-
-    Key_SetCtrlBinding(b, cmd);
+    Key_SetCtrlBinding(b, Cmd_ArgsFrom(2));
 }
 
 /*
@@ -1106,7 +1051,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
             UI_ToggleConsole();
         } else if (clc.state == CA_ACTIVE) {
             if (cg_gametype->integer) {
-                UI_ToggleDMConsole(300);
+                UI_ToggleDMConsole(100);
             }
         }
         return;
