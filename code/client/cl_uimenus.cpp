@@ -151,7 +151,6 @@ struct rlInfo_t {
     // free-for-all's players whose side isn't sent (AA servers' configstrings carry the name only, as
     // stock 1.11, and FFA's "scores" rows no team), in client order
     std::vector<rlPlayer_t> freeForAll;
-    bool                    teamKeys; // the configstrings carry the players' teams (all but AA servers of stock's form)
     int                     connected;
     int                     self;
     int                     teamScore[2]; // -1 unknown
@@ -194,7 +193,6 @@ static void RL_Info(rlInfo_t *in)
     in->maxClients = atoi(Info_ValueForKey(info, "sv_maxclients"));
     RL_MapFile(in->map, Info_ValueForKey(info, "mapname"));
     in->connected = 0;
-    in->teamKeys  = false;
     in->self      = cl.snap.valid ? cl.snap.ps.clientNum : clc.clientNum;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         const char *cs = CL_ConfigString(CS_PLAYERS + i);
@@ -210,7 +208,6 @@ static void RL_Info(rlInfo_t *in)
         }
         p.client = i;
         team     = RL_Team(i, cs);
-        in->teamKeys |= Info_ValueForKey(cs, "team")[0] != 0;
         in->connected++;
         if (team == TEAM_ALLIES) {
             in->allies.push_back(p);
@@ -2608,9 +2605,9 @@ and AUTO SELECT (team games) under it at the right (in the screen's middle
 models cycled to set, then the side joined (the player's own: its weapon
 page), as the stock team menus do (the server pushes the weapon page when
 it wants a weapon: fgame's Player::Join_DM_Team). Free-for-all: a side is
-the uniform and the weapons' nation; no AUTO SELECT. Laid out on 1080
-units down (ky: 900 under 900 lines), the medallions narrower where the
-screen is
+the uniform and the weapons' nation; no players, bots or lists, no AUTO
+SELECT. Laid out on 1080 units down (ky: 900 under 900 lines), the
+medallions narrower where the screen is
 ================
 */
 
@@ -2659,10 +2656,7 @@ void UIReloadedMenu::DrawTeam(const rlView_t& v, const rlInfo_t& in)
         return;
     }
 
-    // each side: its name in its colour over its medallion, its players and bots under it (not in a free-for-all
-    // whose server sends no one's team, AA's as stock: who wears which uniform isn't known there, so no count)
-    const bool sides = !ffa || in.teamKeys;
-
+    // each side: its name in its colour over its medallion, its players and bots under it (team games)
     for (int t = 0; t < 2; t++) {
         const rlTeam_t&                T    = rl_teams[t];
         const std::vector<rlPlayer_t>& list = t ? in.axis : in.allies;
@@ -2679,14 +2673,15 @@ void UIReloadedMenu::DrawTeam(const rlView_t& v, const rlInfo_t& in)
             caption += va("  \xb7  %d bot%s", bots, bots == 1 ? "" : "s");
         }
         RL_Text(v, cx[t], 239 * ky, T.name, RL_H3, RL_T(hot ? T.pale : T.light), true, RL_CENTER, 2.4f, RL_MID);
-        if (sides) {
+        if (!ffa) {
             RL_Text(v, cx[t], 274 * ky, caption.c_str(), RL_S1, RL_Rgb(200, 196, 186), false, RL_CENTER, 0.6f, RL_MID);
         }
         // (its whole half over the foot's line, the divider between)
         Hit(v, t ? mid : 0, 0, t ? v.dw - mid : mid, lineY, ID_TJOIN + t);
     }
 
-    // the lists either side of the divider, the same rows both sides (72 high, tighter to fit, the rest folded)
+    // the divider; either side of it (team games) the lists, the same rows both sides (72 high, tighter to fit, the
+    // rest folded)
     {
         const float top = 298 * ky, bottom = medY + d / 2, inset = 34;
         const int   most = (int)Q_max(in.allies.size(), in.axis.size());
@@ -2694,7 +2689,7 @@ void UIReloadedMenu::DrawTeam(const rlView_t& v, const rlInfo_t& in)
         const int   fit = (int)((bottom - top) / pitch);
 
         RL_BoxPx(RL_P(v, mid), RL_P(v, top), RL_P(v, mid) + 1, RL_P(v, bottom), RL_Rgb(255, 255, 255, 60));
-        for (int t = 0; t < 2; t++) {
+        for (int t = 0; !ffa && t < 2; t++) {
             const std::vector<rlPlayer_t>& list = t ? in.axis : in.allies;
             const int                      n = (int)list.size(), anchor = t ? RL_LEFT : RL_RIGHT;
             const float                    nx = mid + (t ? inset : -inset);
