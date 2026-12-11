@@ -2131,7 +2131,6 @@ enum { OC_SECTION, OC_SEG, OC_CYCLE, OC_SLIDER, OC_TOGGLE, OC_SWATCH, OC_PREVIEW
 #define OF_LEVEL   128 // a switch and its level in one row (segments): OFF, or how much (the level's cvar: other)
 #define OF_RES     256 // r_mode: the desktop's, or a size of the display's (r_customwidth, r_customheight)
 #define OF_THIRD   512 // a section in the third column (CONTROLS' alone have three; else the right one)
-#define OF_LEFT2   2048 // a section in the left column where there are two (else its own)
 #define OF_FONT    4096 // cg_hud_font: a cycle of the HUD's fonts (rl_fonts), each name in its own font
 #define OF_HDRCAL  8192 // a button on while HDR or the HDR look runs (r_hdrOutputActive) and nothing waits for APPLY
 #define OF_UNDER   16384 // off (greyed, no clicks) while Enhanced Rendering (r_temporal, as APPLY will take it) is off
@@ -2211,16 +2210,13 @@ static const char *const rl_oOutlines[]    = {"OFF", "FULL", "HALF", NULL};
 
 // (the defaults the cvars' own, set here for those the game makes later, at a map's load)
 static const rlOpt_t rl_opts[] = {
-    O_SECTION(OT_CONTROLS, "ATTACK", OF_RIGHT | OF_LEFT2),
-    O_KEYS("+attackprimary"),
     O_SECTION(OT_CONTROLS, "MOVEMENT", 0),
     O_KEYS("+forward"),
     O_SECTION(OT_CONTROLS, "WEAPONS", OF_RIGHT),
+    O_KEYS("+attackprimary"),
     O_KEYS("reload"),
-    O_SECTION(OT_CONTROLS, "GAME", OF_THIRD | OF_LEFT2),
+    O_SECTION(OT_CONTROLS, "GAME", OF_THIRD),
     O_KEYS("+scores"),
-    O_SECTION(OT_CONTROLS, "MULTIPLAYER", OF_THIRD),
-    O_KEYS("weapdrop"),
     O_SECTION(OT_VIDEO, "DISPLAY", 0),
     O_SEG("Display Mode", "Borderless: a window without its frame.", "r_fullscreen", "1", rl_oDisplay, NULL, OF_DISPLAY),
     O_CYCLE("Resolution", "Desktop: the display's own.", "r_mode", "-2", NULL, NULL, OF_RES),
@@ -2496,14 +2492,25 @@ static int RL_ActIndex(const std::vector<rlAct_t>& acts, const char *cmd)
     return -1;
 }
 
-// the stock list read, Lean Left and Right moved under Strafe Right (Allied Assault's list has them last, in
-// MULTIPLAYER; Spearhead's under Move Backward), Primary Weapon (useprimary, not in it) put over Pistol; an O_KEYS's
-// actions: from its command's to the next O_KEYS's found (the first found from the list's start)
+// the stock list read, Lean Left and Right moved under Strafe Right (Allied Assault's list has them last, with the
+// multiplayer keys; Spearhead's under Move Backward) and Drop Weapon under Holster Weapon (with the multiplayer keys),
+// Primary Weapon (useprimary, not in it) put over Pistol; an O_KEYS's actions: from its command's to the next O_KEYS's
+// found (the first found from the list's start)
 static void RL_KeysRead(void)
 {
     std::vector<rlAct_t>& acts  = rl_keys.acts;
     int                   first = INT_MAX;
-    const char           *after = "+moveright";
+    // (an action moved under another, both listed)
+    const auto under = [&acts](const char *cmd, const char *after) {
+        const int from = RL_ActIndex(acts, cmd);
+
+        if (from >= 0 && RL_ActIndex(acts, after) >= 0) {
+            const rlAct_t act = acts[from];
+
+            acts.erase(acts.begin() + from);
+            acts.insert(acts.begin() + RL_ActIndex(acts, after) + 1, act);
+        }
+    };
 
     RL_EachLine("ui/bind.scr", [&acts] {
         const char *name = Cmd_Argv(1);
@@ -2512,17 +2519,9 @@ static void RL_KeysRead(void)
             acts.push_back({Q_stricmpn(name, "DM ", 3) ? name : name + 3, Cmd_Argv(2), {-1, -1}});
         }
     });
-    for (const char *cmd : {"+leanleft", "+leanright"}) {
-        const int from = RL_ActIndex(acts, cmd);
-
-        if (from >= 0 && RL_ActIndex(acts, after) >= 0) {
-            const rlAct_t act = acts[from];
-
-            acts.erase(acts.begin() + from);
-            acts.insert(acts.begin() + RL_ActIndex(acts, after) + 1, act);
-            after = cmd;
-        }
-    }
+    under("+leanleft", "+moveright");
+    under("+leanright", "+leanleft");
+    under("weapdrop", "holster");
     {
         const int pistol = RL_ActIndex(acts, "useweaponclass pistol");
 
@@ -2637,7 +2636,7 @@ static bool RL_OptShown(int i, bool anyStyle = false)
 RL_OptLayout
 
 The settings shown placed: the sections in their column (fewer columns:
-the later ones' in the last, OF_LEFT2's in the first of two), a
+the later ones' in the last), a
 section's title 40 high, 14 over it past the first, a row 66 (keys 44;
 swatches 34 more a row past the first), the preview 0.32 of its column
 (220 at most) and 12 under it. The
@@ -2696,7 +2695,7 @@ static float RL_OptLayout(float x, float w, std::vector<rlOptPlace_t>& out, std:
         for (const int s : secs) {
             const int c = Q_min(col, n - 1), f = rl_opts[s].flags;
 
-            if ((n == 2 && (f & OF_LEFT2) ? 0 : f & OF_THIRD ? 2 : f & OF_RIGHT ? 1 : 0) != col) {
+            if ((f & OF_THIRD ? 2 : f & OF_RIGHT ? 1 : 0) != col) {
                 continue;
             }
             cy[c] += cy[c] > 0 ? 14 : 0;
