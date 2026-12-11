@@ -2212,7 +2212,7 @@ static const rlOpt_t rl_opts[] = {
     O_SECTION(OT_CONTROLS, "MOVEMENT", 0),
     O_KEYS("+forward"),
     O_SECTION(OT_CONTROLS, "WEAPONS", OF_RIGHT),
-    O_KEYS("+use"),
+    O_KEYS("reload"),
     O_SECTION(OT_CONTROLS, "GAME", OF_THIRD | OF_LEFT2),
     O_KEYS("+scores"),
     O_SECTION(OT_CONTROLS, "MULTIPLAYER", OF_THIRD),
@@ -2510,8 +2510,8 @@ static int RL_ActIndex(const std::vector<rlAct_t>& acts, const char *cmd)
 }
 
 // the stock list read, Lean Left and Right moved under Strafe Right (Allied Assault's list has them last, in
-// MULTIPLAYER; Spearhead's under Move Backward); an O_KEYS's actions: from its command's to the next O_KEYS's found
-// (the first found from the list's start)
+// MULTIPLAYER; Spearhead's under Move Backward), Primary Weapon (useprimary, not in it) put over Pistol; an O_KEYS's
+// actions: from its command's to the next O_KEYS's found (the first found from the list's start)
 static void RL_KeysRead(void)
 {
     std::vector<rlAct_t>& acts  = rl_keys.acts;
@@ -2535,6 +2535,11 @@ static void RL_KeysRead(void)
             acts.insert(acts.begin() + RL_ActIndex(acts, after) + 1, act);
             after = cmd;
         }
+    }
+    {
+        const int pistol = RL_ActIndex(acts, "useweaponclass pistol");
+
+        acts.insert(pistol < 0 ? acts.end() : acts.begin() + pistol, rlAct_t{"Primary Weapon", "useprimary", {-1, -1}});
     }
     for (const auto& ours : rl_ourActs) {
         acts.push_back({ours.name, ours.cmd, {-1, -1}});
