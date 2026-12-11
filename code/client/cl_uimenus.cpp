@@ -62,9 +62,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // middle of the 96 units the model is fitted to, less modeloffset's height)
 #define RL_FIGSCALE 0.82f
 #define RL_FIGMID   63.0f
-// the team page's, full length (ui/reloaded_team.urc's "allies" and "axis")
+// the team page's, full length (ui/reloaded_team.urc's "allies" and "axis"): from 6.8 under his feet to 98.8 (the
+// models' lowest feet are 4.6 under, their highest heads 96.7; ui/reloaded_main.urc's profile frames them alike)
 #define RL_TFIGSCALE 1.1f
-#define RL_TFIGMID   52.0f
+#define RL_TFIGMID   46.0f
 // the in-game block (the weapon page's, the Esc menu's) drawn at this of the
 // other menus' size (its design's units, a smaller view; the weapon page's
 // figure as large as at their size); its captions never under RL_CAPTIONPX
