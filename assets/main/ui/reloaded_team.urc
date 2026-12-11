@@ -29,7 +29,7 @@ bgcolor 0.00 0.00 0.00 0.00
 borderstyle "NONE"
 linkcvar "ui_reloaded_side_allies"
 rendermodel 1
-modeloffset "0 0 -4"
+modeloffset "0 0 2"
 modelrotateoffset "0 0 0"
 modelangles "4 160 0"
 modelscale 1.1
@@ -48,7 +48,7 @@ bgcolor 0.00 0.00 0.00 0.00
 borderstyle "NONE"
 linkcvar "ui_reloaded_side_axis"
 rendermodel 1
-modeloffset "0 0 -4"
+modeloffset "0 0 2"
 modelrotateoffset "0 0 0"
 modelangles "4 200 0"
 modelscale 1.1
