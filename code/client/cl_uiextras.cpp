@@ -24,7 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Drawn in place of the stock ones, nothing of them while they don't show:
 //
 // - the zoom overlays: the scopes (a circle in solid black, its edge smoothed,
-//   thin lines: a scaled cross, the Kar98's a post up to the middle) and the
+//   thin lines: a cross, the Kar98's a T) and the
 //   binoculars (two circles, a soft rim, a small range scale). A mask, the
 //   screen's top left quarter at its pixels, is made once a screen size (on
 //   the bake threads, while a map loads or as the HUD is turned on); drawn
@@ -81,11 +81,11 @@ typedef struct {
     int               madeMs;         // how long it took to make (developer)
     qhandle_t         shader;
     // what is drawn, worked out by ZM_Layout: the mask's four draws (x, y, w,
-    // h, s0, t0, s1, t1); the solid boxes, drawn in one: the black round it
-    // and after it a scope's lines ([0] the cross, [1] the Kar98's; the
-    // binoculars' [0] the black alone); the binoculars' lines
-    float             quads[4][8], solid[2][7][4], lines[24][4];
-    int               numSolid[2], numLines;
+    // h, s0, t0, s1, t1); the solid boxes, drawn in one: the black round it,
+    // then a scope's lines (across, the arm below, the arm above, which the
+    // Kar98's leaves out); the binoculars' lines
+    float             quads[4][8], solid[7][4], lines[24][4];
+    int               numSolid, numLines;
     int               lw; // the scopes' lines' width they were worked out for (0: not yet)
 } zoomMask_t;
 
@@ -269,10 +269,8 @@ at 1080 lines and in proportion at every size, whole: at 2, 1 at 720, 2 at
 1080 and 1200, 3 at 1440, 4 at 2160): the same look at any resolution, and
 an even width exactly on the middle; drawn with the black. (CS:GO's AWP at
 rest is cl_crosshair_sniper_width pixels at every size, 1 by default,
-thinner as the screen grows.) As the stock overlays draw them: the
-Springfield's (and the spy camera's) a cross; the Kar98's the line open
-0.047 of the height either side of the middle, square ended, and a post
-twice as thick from below, flat, up to the line. The binoculars' two
+thinner as the screen grows.) The Springfield's a cross, the Kar98's the
+same without its upper arm, a T. The binoculars' two
 (90 %): a line 0.5 of the unit across, ticks every 0.05 up from it (the
 middle and the ends twice as tall), and down from its middle a line 0.1
 long crossed every 0.025
@@ -290,29 +288,22 @@ static void ZM_Layout(zoomMask_t *m, int kind, int w, int h, int c)
     };
 
     memcpy(m->quads, quads, sizeof(quads));
-    m->lw          = c;
-    m->numSolid[0] = m->numSolid[1] = m->numLines = 0;
-    ZM_Box(m->solid[0], &m->numSolid[0], 0, 0, m->xl, h);
-    ZM_Box(m->solid[0], &m->numSolid[0], w - m->xl, 0, m->xl, h);
-    ZM_Box(m->solid[0], &m->numSolid[0], m->xl, 0, w - 2 * m->xl, m->yt);
-    ZM_Box(m->solid[0], &m->numSolid[0], m->xl, h - m->yt, w - 2 * m->xl, m->yt);
+    m->lw       = c;
+    m->numSolid = m->numLines = 0;
+    ZM_Box(m->solid, &m->numSolid, 0, 0, m->xl, h);
+    ZM_Box(m->solid, &m->numSolid, w - m->xl, 0, m->xl, h);
+    ZM_Box(m->solid, &m->numSolid, m->xl, 0, w - 2 * m->xl, m->yt);
+    ZM_Box(m->solid, &m->numSolid, m->xl, h - m->yt, w - 2 * m->xl, m->yt);
 
     if (kind == ZM_SCOPE) {
         const float R  = ZM_SCOPE_RADIUS * h;
         const int   x0 = (int)floorf(w * 0.5f - R), x1 = (int)ceilf(w * 0.5f + R);
         const int   y0 = (int)floorf(h * 0.5f - R), y1 = (int)ceilf(h * 0.5f + R);
-        const int   ly = (h - c) / 2;
-        const int   g = (w - 2 * (int)floorf(0.047f * h + 0.5f)) / 2;
-        const int   p = 2 * c, px = (w - p) / 2;
+        const int   lx = (w - c) / 2, ly = (h - c) / 2;
 
-        memcpy(m->solid[1], m->solid[0], sizeof(m->solid[0]));
-        m->numSolid[1] = m->numSolid[0];
-        // (solid, so the crossing drawn twice)
-        ZM_Box(m->solid[0], &m->numSolid[0], x0, ly, x1 - x0, c);
-        ZM_Box(m->solid[0], &m->numSolid[0], (w - c) / 2, y0, c, y1 - y0);
-        ZM_Box(m->solid[1], &m->numSolid[1], x0, ly, g - x0, c);
-        ZM_Box(m->solid[1], &m->numSolid[1], w - g, ly, x1 - (w - g), c);
-        ZM_Box(m->solid[1], &m->numSolid[1], px, ly + c, p, y1 - ly - c);
+        ZM_Box(m->solid, &m->numSolid, x0, ly, x1 - x0, c);
+        ZM_Box(m->solid, &m->numSolid, lx, ly + c, c, y1 - ly - c);
+        ZM_Box(m->solid, &m->numSolid, lx, y0, c, ly - y0);
     } else {
         const float u  = ZM_BinocularUnit(w, h);
         const int   t  = Q_max(1, (int)floorf(2.0f * h / 1080.0f + 0.5f));
@@ -411,7 +402,6 @@ ZM_Layout worked them out
 void UI_DrawZoomOverlay(int type, float alpha)
 {
     const int   kind = type == 3 ? ZM_BINOCULARS : ZM_SCOPE;
-    const int   kar = type == 1;
     zoomMask_t *m = &zm[kind];
     vec4_t      color = {1, 1, 1, alpha};
 
@@ -435,7 +425,8 @@ void UI_DrawZoomOverlay(int type, float alpha)
         re.DrawStretchPic(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], m->shader);
     }
     color[0] = color[1] = color[2] = 0.0f;
-    re.DrawBoxes((const float (*)[4])m->solid[kar], m->numSolid[kar], color);
+    // (the Kar98's T: all but the arm above)
+    re.DrawBoxes((const float (*)[4])m->solid, m->numSolid - (type == 1), color);
     if (kind == ZM_BINOCULARS) {
         color[3] = alpha * 230.0f / 255.0f; // (90 %)
         re.DrawBoxes((const float (*)[4])m->lines, m->numLines, color);
