@@ -29,7 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //   screen's top left quarter at its pixels, is made once a screen size (on
 //   the bake threads, while a map loads or as the HUD is turned on); drawn
 //   four times mirrored, the black around it and the lines are boxes
-//   (cg_scope_thickness the scopes' lines' width);
+//   (cg_scope_thickness the scopes' lines' width, cg_scope_t the Kar98's T);
 // - the centre and location prints: a dark box with accent edges above and
 //   below, Oswald, as wide as the text;
 // - the chat's typing line: a slim bar over the HUD's chat, "ALL:", "TEAM:"
@@ -86,7 +86,7 @@ typedef struct {
     // what is drawn, worked out by ZM_Layout: the mask's four draws (x, y, w,
     // h, s0, t0, s1, t1); the solid boxes, drawn in one: the black round it,
     // then a scope's lines (across, the arm below, the arm above, which the
-    // Kar98's leaves out); the binoculars' lines
+    // Kar98's T leaves out); the binoculars' lines
     float             quads[4][8], solid[7][4], lines[24][4];
     int               numSolid, numLines;
     int               lw; // the scopes' lines' width they were worked out for (0: not yet)
@@ -101,15 +101,16 @@ static float ZM_BinocularUnit(int w, int h)
     return Q_min((float)h, w / 1.62f);
 }
 
-// cg_scope_thickness, the scopes' lines' width (CS's cl_crosshair_sniper_width)
-static cvar_t *ZM_WidthCvar(void)
-{
-    static cvar_t *cv;
+// the scopes' settings: cg_scope_thickness their lines' width (CS's
+// cl_crosshair_sniper_width), cg_scope_t the Kar98's a T (0: the cross)
+static cvar_t *zm_thickness, *zm_t;
 
-    if (!cv) {
-        cv = Cvar_Get("cg_scope_thickness", "2", CVAR_ARCHIVE);
+static void ZM_Cvars(void)
+{
+    if (!zm_thickness) {
+        zm_thickness = Cvar_Get("cg_scope_thickness", "2", CVAR_ARCHIVE);
+        zm_t         = Cvar_Get("cg_scope_t", "1", CVAR_ARCHIVE);
     }
-    return cv;
 }
 
 // the scopes' lines' width in pixels: cg_scope_thickness pixels at 1080
@@ -117,7 +118,7 @@ static cvar_t *ZM_WidthCvar(void)
 // (CG_CrosshairPixels), 1 at least (CS's least)
 static int ZM_LineWidth(int h)
 {
-    const float v = ZM_WidthCvar()->value;
+    const float v = zm_thickness->value;
 
     return Q_max((int)((v > 0.0f ? Q_min(v, 4.0f) : 0.0f) * h / 1080.0f + 0.5f), 1);
 }
@@ -273,10 +274,10 @@ at 1080 lines and in proportion at every size, whole: at 2, 1 at 720, 2 at
 an even width exactly on the middle; drawn with the black. (CS:GO's AWP at
 rest is cl_crosshair_sniper_width pixels at every size, 1 by default,
 thinner as the screen grows.) The Springfield's a cross, the Kar98's the
-same without its upper arm, a T. The binoculars' two
-(90 %): a line 0.5 of the unit across, ticks every 0.05 up from it (the
-middle and the ends twice as tall), and down from its middle a line 0.1
-long crossed every 0.025
+same without its upper arm, a T (cg_scope_t; 0, the cross). The
+binoculars' two (90 %): a line 0.5 of the unit across, ticks every 0.05 up
+from it (the middle and the ends twice as tall), and down from its middle
+a line 0.1 long crossed every 0.025
 ================
 */
 static void ZM_Layout(zoomMask_t *m, int kind, int w, int h, int c)
@@ -411,6 +412,7 @@ void UI_DrawZoomOverlay(int type, float alpha)
     if (alpha <= 0.0f) {
         return;
     }
+    ZM_Cvars();
     // (made now only if not begun ahead)
     ZM_Begin(kind);
     ZM_Finish(kind);
@@ -429,7 +431,7 @@ void UI_DrawZoomOverlay(int type, float alpha)
     }
     color[0] = color[1] = color[2] = 0.0f;
     // (the Kar98's T: all but the arm above)
-    re.DrawBoxes((const float (*)[4])m->solid, m->numSolid - (type == 1), color);
+    re.DrawBoxes((const float (*)[4])m->solid, m->numSolid - (type == 1 && zm_t->integer), color);
     if (kind == ZM_BINOCULARS) {
         color[3] = alpha * 230.0f / 255.0f; // (90 %)
         re.DrawBoxes((const float (*)[4])m->lines, m->numLines, color);
@@ -1481,6 +1483,7 @@ void UI_Extras_Init(void)
 {
     // the DM console's window not drawn (its alphacvar): the typing line instead
     Cvar_Get("ui_hud_dmconsole", "0", 0);
-    // (registered now, so it is listed and archived before a scope is drawn)
-    ZM_WidthCvar();
+    // (the scopes' settings registered now, so listed and archived before a
+    // scope is drawn)
+    ZM_Cvars();
 }
