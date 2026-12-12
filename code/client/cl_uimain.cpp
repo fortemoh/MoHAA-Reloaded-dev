@@ -2322,6 +2322,7 @@ static const rlOpt_t rl_opts[] = {
     {OC_CODE, 0, 0, "Share Code", "", NULL, NULL, NULL, NULL, 0, 0, 0},
     O_SECTION(OT_HUD, "SCOPE", OF_RIGHT),
     O_SLIDER("Line Thickness", "The rifles' scope lines, scaled with the screen.", "cg_scope_thickness", "2", 1, 4, 0.5f, 0),
+    O_TOGGLE("Kar98 T-Style", "No top arm. Off: the Springfield's cross.", "cg_scope_t", "1", 0),
 };
 
 #define RL_OPTS ((int)ARRAY_LEN(rl_opts))
